@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "countersign",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "routes": [{ "pattern": "countersign.mohitchdev.me", "custom_domain": true }],
+  "vars": {
+    "DATABASE_DRIVER": "neon",
+    "APP_BASE_URL": "https://countersign.mohitchdev.me",
+    "LLM_API_BASE": "https://integrate.api.nvidia.com/v1",
+    "LLM_MODEL": "nvidia/nemotron-3-ultra-550b-a55b",
+    "LLM_MAX_USD_PER_RUN": "0.25"
+  },
+  "observability": { "enabled": true }
+}

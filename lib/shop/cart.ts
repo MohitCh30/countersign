@@ -1,0 +1,130 @@
+import { and, eq, inArray } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import { getDb } from "../db/client";
+import { cartItems, carts, productOffers, products } from "../db/schema";
+
+export type CartLine = {
+  offerId: string;
+  name: string;
+  merchant: string;
+  category: string;
+  qty: number;
+  unitPriceMinor: number;
+  lineTotalMinor: number;
+};
+
+export type CartView = {
+  cartId: string;
+  items: CartLine[];
+  subtotalMinor: number;
+  shippingMinor: number;
+  discountMinor: number;
+  totalMinor: number;
+  couponCode: string | null;
+};
+
+const COUPONS: Record<string, (subtotalMinor: number) => number> = {
+  SAVE10: (subtotal) => Math.min(Math.round(subtotal / 10), 50_000),
+};
+
+async function openCart(teamId: string) {
+  const db = getDb();
+  const [existing] = await db
+    .select()
+    .from(carts)
+    .where(and(eq(carts.teamId, teamId), eq(carts.status, "open")))
+    .limit(1);
+  if (existing) return existing;
+  const [created] = await db
+    .insert(carts)
+    .values({ id: `cart_${nanoid(10)}`, teamId })
+    .returning();
+  return created;
+}
+
+export async function buildCart(
+  teamId: string,
+  items: { offerId: string; qty: number }[],
+): Promise<CartView> {
+  if (items.length === 0) throw new Error("cart is empty");
+  for (const it of items) {
+    if (!Number.isInteger(it.qty) || it.qty <= 0) throw new Error("qty must be a positive integer");
+    if (it.qty > 999) throw new Error("qty too large");
+  }
+  const db = getDb();
+  const offers = await db
+    .select()
+    .from(productOffers)
+    .where(inArray(productOffers.id, items.map((i) => i.offerId)));
+  const byId = new Map(offers.map((o) => [o.id, o]));
+  for (const it of items) {
+    const o = byId.get(it.offerId);
+    if (!o) throw new Error(`unknown offer ${it.offerId}`);
+    if (!o.inStock) throw new Error(`offer ${it.offerId} is out of stock`);
+  }
+  const cart = await openCart(teamId);
+  await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+  for (const it of items) {
+    await db.insert(cartItems).values({
+      id: `ci_${nanoid(10)}`,
+      cartId: cart.id,
+      offerId: it.offerId,
+      qty: it.qty,
+      unitPriceMinor: byId.get(it.offerId)!.priceMinor,
+    });
+  }
+  await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cart.id));
+  return getCart(teamId);
+}
+
+export async function getCart(teamId: string): Promise<CartView> {
+  const db = getDb();
+  const cart = await openCart(teamId);
+  const rows = await db
+    .select({
+      offerId: cartItems.offerId,
+      qty: cartItems.qty,
+      unitPriceMinor: cartItems.unitPriceMinor,
+      shippingMinor: productOffers.shippingMinor,
+      merchant: productOffers.merchant,
+      name: products.name,
+      category: products.category,
+    })
+    .from(cartItems)
+    .innerJoin(productOffers, eq(cartItems.offerId, productOffers.id))
+    .innerJoin(products, eq(productOffers.productId, products.id))
+    .where(eq(cartItems.cartId, cart.id));
+
+  const items: CartLine[] = rows.map((r) => ({
+    offerId: r.offerId,
+    name: r.name,
+    merchant: r.merchant,
+    category: r.category,
+    qty: r.qty,
+    unitPriceMinor: r.unitPriceMinor,
+    lineTotalMinor: r.qty * r.unitPriceMinor,
+  }));
+  const subtotalMinor = items.reduce((s, i) => s + i.lineTotalMinor, 0);
+  const shippingMinor = rows.reduce((s, r) => s + r.shippingMinor, 0);
+  const discountMinor = cart.couponCode ? (COUPONS[cart.couponCode]?.(subtotalMinor) ?? 0) : 0;
+  return {
+    cartId: cart.id,
+    items,
+    subtotalMinor,
+    shippingMinor,
+    discountMinor,
+    totalMinor: subtotalMinor + shippingMinor - discountMinor,
+    couponCode: cart.couponCode,
+  };
+}
+
+export async function applyCoupon(teamId: string, code: string): Promise<CartView> {
+  if (!COUPONS[code]) throw new Error("unknown coupon");
+  const cart = await openCart(teamId);
+  const db = getDb();
+  await db
+    .update(carts)
+    .set({ couponCode: code, updatedAt: new Date() })
+    .where(eq(carts.id, cart.id));
+  return getCart(teamId);
+}
