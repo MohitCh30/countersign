@@ -64,15 +64,15 @@ export async function buildCart(
   }
   const cart = await openCart(teamId);
   await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
-  for (const it of items) {
-    await db.insert(cartItems).values({
+  await db.insert(cartItems).values(
+    items.map((it) => ({
       id: `ci_${nanoid(10)}`,
       cartId: cart.id,
       offerId: it.offerId,
       qty: it.qty,
       unitPriceMinor: byId.get(it.offerId)!.priceMinor,
-    });
-  }
+    })),
+  );
   await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cart.id));
   return getCart(teamId);
 }

@@ -1,5 +1,5 @@
 export const LIMITS = {
-  maxTurns: 12,
+  maxTurns: 10,
   maxToolCallsPerTurn: 8,
   maxCodeCalls: 8,
   maxCodeStatements: 1000,

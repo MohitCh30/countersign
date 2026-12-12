@@ -6,7 +6,7 @@ import { getConfig } from "../config";
 import { getDb } from "../db/client";
 import { runs } from "../db/schema";
 import { runProgram, type ShopApi } from "../code/interpreter";
-import { finishRun, recordSpan, startRun } from "../trace";
+import { finishRun, recordSpans, startRun, type SpanInput } from "../trace";
 import { PolicyBlocked } from "../shop/orders";
 import { argsSchemas, dispatch, TOOL_NAMES, type ToolName } from "./tools";
 import { PLANNER_PROMPT, parsePlannerOutput, SYSTEM_PROMPT, type PlannerOutput } from "./prompt";
@@ -16,7 +16,7 @@ import type { AgentEvent } from "./events";
 type AgentModel = ConstructorParameters<typeof Agent>[0]["model"];
 
 const toolDescriptions: Record<ToolName, string> = {
-  search_products: "Search the product catalog by text, category or max price (minor units).",
+  search_products: "Search the product catalog by text, category or max price (minor units). Valid categories: electronics, furniture, accessories. Omit category unless sure.",
   get_offers: "List merchant offers (price, shipping, stock) for one product id.",
   get_reviews: "Read a few reviews for one product id.",
   build_cart: "Replace the cart with the given offer ids and quantities.",
@@ -25,10 +25,23 @@ const toolDescriptions: Record<ToolName, string> = {
   request_checkout: "Ask for checkout. This only creates a pending human approval; it does not pay.",
 };
 
+const retryingFetch: typeof fetch = async (input, init) => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fetch(input, init);
+    } catch (e) {
+      lastError = e;
+      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+};
+
 async function plan(input: string): Promise<PlannerOutput | null> {
   try {
     const cfg = getConfig();
-    const client = new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase });
+    const client = new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase, fetch: retryingFetch });
     const res = await client.chat.completions.create({
       model: cfg.llmModel,
       messages: [
@@ -71,6 +84,7 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     request_checkout: 2,
   };
   let eventCount = 0;
+  const spans: SpanInput[] = [];
 
   const makeTool = (name: ToolName) =>
     tool({
@@ -97,7 +111,7 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
         try {
           const result = await dispatch(opts.teamId, opts.userId, name, args);
           emit({ type: "tool", name, args, result, status: "ok" });
-          void recordSpan({ runId, type: "tool", name, inputSummary: JSON.stringify(args), outputSummary: JSON.stringify(result), latencyMs: Date.now() - t0 });
+          spans.push({ runId, type: "tool", name, inputSummary: JSON.stringify(args), outputSummary: JSON.stringify(result), latencyMs: Date.now() - t0 });
           if (name === "request_checkout") {
             const p = result as { pendingActionId: string; totalMinor: number; expiresAt: string };
             emit({ type: "approval", pendingActionId: p.pendingActionId, totalMinor: p.totalMinor, expiresAt: p.expiresAt });
@@ -110,7 +124,7 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
               : { outcome: "error", message: (e as Error).message };
           if (e instanceof PolicyBlocked) emit({ type: "policy", code: e.code, reason: e.reason, checks: e.checks });
           emit({ type: "tool", name, args, result: payload, status: "error" });
-          void recordSpan({ runId, type: "tool", name, inputSummary: JSON.stringify(args), outputSummary: JSON.stringify(payload), latencyMs: Date.now() - t0, status: e instanceof PolicyBlocked ? "blocked" : "error", error: payload.outcome === "blocked" ? payload.reason : payload.message });
+          spans.push({ runId, type: "tool", name, inputSummary: JSON.stringify(args), outputSummary: JSON.stringify(payload), latencyMs: Date.now() - t0, status: e instanceof PolicyBlocked ? "blocked" : "error", error: payload.outcome === "blocked" ? payload.reason : payload.message });
           return JSON.stringify(payload);
         }
       },
@@ -140,11 +154,11 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
           timeoutMs: LIMITS.codeTimeoutMs,
         });
         emit({ type: "code", source, calls: r.calls, status: "ok" });
-        void recordSpan({ runId, type: "code", name: "run_code", inputSummary: source, outputSummary: JSON.stringify(r.result).slice(0, 500), latencyMs: Date.now() - t0 });
+        spans.push({ runId, type: "code", name: "run_code", inputSummary: source, outputSummary: JSON.stringify(r.result).slice(0, 500), latencyMs: Date.now() - t0 });
         return JSON.stringify(r.result ?? null).slice(0, 4000);
       } catch (e) {
         emit({ type: "code", source, calls: 0, status: "error" });
-        void recordSpan({ runId, type: "code", name: "run_code", inputSummary: source, latencyMs: Date.now() - t0, status: "error", error: (e as Error).message });
+        spans.push({ runId, type: "code", name: "run_code", inputSummary: source, latencyMs: Date.now() - t0, status: "error", error: (e as Error).message });
         return JSON.stringify({ outcome: "error", message: (e as Error).message });
       }
     },
@@ -160,7 +174,7 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
   setTracingDisabled(true);
   if (!opts.model) {
     setOpenAIAPI("chat_completions");
-    setDefaultOpenAIClient(new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase }));
+    setDefaultOpenAIClient(new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase, fetch: retryingFetch }));
   }
 
   try {
@@ -168,7 +182,7 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     const planned = opts.model ? null : await plan(opts.input);
     if (planned) {
       yield { type: "plan", goal: planned.goal, constraints: planned.constraints, nextAction: planned.nextAction, rationale: planned.rationale };
-      void recordSpan({ runId, type: "llm", name: "planner", inputSummary: opts.input, outputSummary: JSON.stringify(planned) });
+      spans.push({ runId, type: "llm", name: "planner", inputSummary: opts.input, outputSummary: JSON.stringify(planned) });
     }
     const agentInput = planned
       ? `${opts.input}
@@ -184,12 +198,16 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     let cancelledByServer = false;
     for await (const ev of streamed) {
       if (opts.signal?.aborted) break;
-      if (Date.now() - lastCancelCheck > 1000) {
+      if (Date.now() - lastCancelCheck > 8000) {
         lastCancelCheck = Date.now();
-        const [row] = await getDb().select({ status: runs.status }).from(runs).where(eq(runs.id, runId)).limit(1);
-        if (row?.status === "cancelled") {
-          cancelledByServer = true;
-          break;
+        try {
+          const [row] = await getDb().select({ status: runs.status }).from(runs).where(eq(runs.id, runId)).limit(1);
+          if (row?.status === "cancelled") {
+            cancelledByServer = true;
+            break;
+          }
+        } catch {
+          // best-effort: a failed cancel check must never kill the run
         }
       }
       eventCount += 1;
@@ -208,15 +226,19 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     const tokensOut = usage?.outputTokens ?? 0;
     const latencyMs = Date.now() - started;
     yield { type: "done", final: cancelled ? "Stopped." : String(streamed.finalOutput ?? "") };
-    await finishRun(runId, {
-      status: cancelled ? "cancelled" : "done",
-      turns: eventCount,
-      tokensIn,
-      tokensOut,
-      latencyMs,
-      cancelReason: cancelled ? "user_stop" : undefined,
-    });
-    await recordSpan({
+    try {
+      await finishRun(runId, {
+        status: cancelled ? "cancelled" : "done",
+        turns: eventCount,
+        tokensIn,
+        tokensOut,
+        latencyMs,
+        cancelReason: cancelled ? "user_stop" : undefined,
+      });
+    } catch {
+      // a bookkeeping failure must not change the run's outcome
+    }
+    spans.push({
       runId,
       type: "llm",
       name: "agent_loop",
@@ -226,18 +248,28 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
       latencyMs,
       status: cancelled ? "blocked" : "ok",
     });
+    try {
+      await recordSpans(spans);
+    } catch {
+      // traces are best-effort
+    }
   } catch (e) {
     while (queue.length > 0) yield queue.shift()!;
     const aborted = Boolean(opts.signal?.aborted) || /abort/i.test((e as Error).name + (e as Error).message);
-    const message = (e as Error).message;
+    const cause = (e as { cause?: unknown }).cause;
+    const message = `${(e as Error).name}: ${(e as Error).message}${cause ? ` (${String(cause).slice(0, 160)})` : ""}`;
     if (aborted) yield { type: "done", final: "Stopped." };
     else yield { type: "error", message };
-    await finishRun(runId, {
-      status: aborted ? "cancelled" : "error",
-      turns: eventCount,
-      latencyMs: Date.now() - started,
-      cancelReason: aborted ? "user_stop" : message.slice(0, 200),
-    });
+    try {
+      await finishRun(runId, {
+        status: aborted ? "cancelled" : "error",
+        turns: eventCount,
+        latencyMs: Date.now() - started,
+        cancelReason: aborted ? "user_stop" : message.slice(0, 200),
+      });
+    } catch {
+      // a bookkeeping failure must not hide the run error
+    }
   }
 }
 

@@ -29,8 +29,13 @@ export async function startRun(teamId: string, goal: string): Promise<string> {
   return id;
 }
 
-export async function recordSpan(span: SpanInput): Promise<void> {
-  await getDb().insert(traces).values({
+export async function recordSpans(spans: SpanInput[]): Promise<void> {
+  if (spans.length === 0) return;
+  await getDb().insert(traces).values(spans.map(toRow));
+}
+
+function toRow(span: SpanInput) {
+  return {
     runId: span.runId,
     parentId: span.parentId,
     type: span.type,
@@ -42,7 +47,7 @@ export async function recordSpan(span: SpanInput): Promise<void> {
     latencyMs: span.latencyMs ?? 0,
     status: span.status ?? "ok",
     error: span.error?.slice(0, 500),
-  });
+  };
 }
 
 export async function finishRun(
