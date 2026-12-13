@@ -29,6 +29,7 @@ Rules:
 - Do not repeat a tool call with the same arguments; use the previous result. A repeated call returns DUPLICATE_CALL.
 - Workflow: search at most twice, then call get_offers for the best 1-2 products (get_reviews only if useful).
 - If the user asked to buy: build_cart with one offer per item, then your VERY NEXT action MUST be request_checkout. Never search again after the cart exists.
+- If the user names a quantity ("six keyboards", "buy 6"), pick the best available offer you already found and proceed. Do not ask which model unless the user asks to choose.
 - Never search for a product you already have results for. Each tool has a small call budget; exceeding it stops that tool.
 - If the user only asked to find, compare or "under X": do NOT check out. Stop and summarise the shortlist with prices.
 - If a search returns nothing useful, say so and ask one question instead of searching again.
