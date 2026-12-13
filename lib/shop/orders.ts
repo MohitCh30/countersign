@@ -84,6 +84,7 @@ export async function requestCheckout(
       offerId: i.offerId,
       name: i.name,
       merchant: i.merchant,
+      category: i.category,
       qty: i.qty,
       unitPriceMinor: i.unitPriceMinor,
     })),
@@ -133,7 +134,52 @@ export async function approveCheckout(
     }
     throw new Error("approval is invalid, expired or already used");
   }
-  const order = await executeApproved(claimed);
+  const rules = await loadRules(claimed.teamId);
+  const context = await policyContext(claimed.teamId, rules);
+  const payload = claimed.payloadJson as CheckoutPayload;
+  const recheck = explain(
+    "checkout",
+    {
+      items: payload.items.map((i) => ({
+        offerId: i.offerId,
+        merchant: i.merchant,
+        category: i.category,
+        qty: i.qty,
+        unitPriceMinor: i.unitPriceMinor,
+        lineTotalMinor: i.qty * i.unitPriceMinor,
+      })),
+      totalMinor: payload.totalMinor,
+    },
+    rules,
+    context,
+  );
+  const failed = recheck.find((c) => !c.pass);
+  if (failed) {
+    await db
+      .update(pendingActions)
+      .set({ status: "rejected", decidedAt: new Date() })
+      .where(eq(pendingActions.id, id));
+    await audit({
+      teamId: claimed.teamId,
+      actor: "system",
+      action: "approval.recheck",
+      outcome: "blocked",
+      reason: `${failed.code}: ${failed.detail}`,
+    });
+    throw new PolicyBlocked(failed.code, failed.detail, recheck);
+  }
+  let order;
+  try {
+    order = await executeApproved(claimed);
+  } catch (e) {
+    if (!/integrity/.test((e as Error).message)) {
+      await db
+        .update(pendingActions)
+        .set({ status: "pending", decidedAt: null })
+        .where(eq(pendingActions.id, id));
+    }
+    throw e;
+  }
   await audit({
     teamId: claimed.teamId,
     actor: "user",

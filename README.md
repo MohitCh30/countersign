@@ -54,7 +54,7 @@ npm run dev
 ```
 
 Env: `DATABASE_URL`, `DATABASE_DRIVER` (`pg` locally, `neon` on Workers), `SESSION_SECRET`,
-`LLM_API_BASE`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_MAX_USD_PER_RUN`, `MCP_DEMO_TOKEN`,
+`LLM_API_BASE`, `LLM_MODEL`, `LLM_API_KEY`, `MCP_DEMO_TOKEN`,
 `APP_BASE_URL`.
 
 Checks: `npm test`, `npm run lint`, `npm run typecheck`, `npm run evals`, `npm run test:e2e`.
@@ -81,7 +81,7 @@ Checks: `npm test`, `npm run lint`, `npm run typecheck`, `npm run evals`, `npm r
 - Simulated merchant and payments; no real money moves.
 - The code-mode interpreter is a capability layer, not a general runtime; only an allowlisted
   JS subset runs.
-- Rate limiting is per session in a single region; it is not a distributed limiter.
+- Rate limiting is per session, in memory, per Worker instance; it is not a distributed limiter. The audit trail is append-only by application convention, not enforced by database grants or triggers.
 - Single agent; no multi-agent orchestration.
 - External MCP clients share one demo team, guarded by the bearer token.
 - Prompt is kept in the repo for the submission; in production it would live in a prompt

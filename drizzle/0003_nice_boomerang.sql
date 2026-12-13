@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "carts_open_team_unique" ON "carts" USING btree ("team_id") WHERE status = 'open';

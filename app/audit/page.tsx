@@ -22,7 +22,7 @@ export default function AuditPage() {
   return (
     <section className="space-y-3">
       <h1 className="text-xl font-semibold">Audit trail</h1>
-      <p className="text-sm text-neutral-600">Append-only events written by the server, independent of the agent.</p>
+      <p className="text-sm text-neutral-600">Events written by the server, independent of the agent (append-only by application convention).</p>
       {loading ? <p className="text-sm text-neutral-500">Loading…</p> : null}
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
       {data && data.length === 0 ? <p className="text-sm text-neutral-500">Nothing yet.</p> : null}

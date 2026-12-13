@@ -38,8 +38,15 @@ async function openCart(teamId: string) {
   const [created] = await db
     .insert(carts)
     .values({ id: `cart_${nanoid(10)}`, teamId })
+    .onConflictDoNothing()
     .returning();
-  return created;
+  if (created) return created;
+  const [row] = await db
+    .select()
+    .from(carts)
+    .where(and(eq(carts.teamId, teamId), eq(carts.status, "open")))
+    .limit(1);
+  return row;
 }
 
 export async function buildCart(

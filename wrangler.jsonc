@@ -13,8 +13,7 @@
     "DATABASE_DRIVER": "neon",
     "APP_BASE_URL": "https://countersign.mohitchdev.me",
     "LLM_API_BASE": "https://integrate.api.nvidia.com/v1",
-    "LLM_MODEL": "nvidia/nemotron-3-ultra-550b-a55b",
-    "LLM_MAX_USD_PER_RUN": "0.25"
+    "LLM_MODEL": "nvidia/nemotron-3-ultra-550b-a55b"
   },
   "observability": { "enabled": true }
 }

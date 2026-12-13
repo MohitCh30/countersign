@@ -2,8 +2,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { listAudit } from "@/lib/audit";
 import { makeDb } from "@/lib/db/client";
 import { seedCatalog, seedTeamDefaults } from "@/lib/db/seed";
-import { productOffers } from "@/lib/db/schema";
-import { buildCart } from "@/lib/shop/cart";
+import { carts, policyRules, productOffers } from "@/lib/db/schema";
+import { and, eq } from "drizzle-orm";
+import { buildCart, getCart } from "@/lib/shop/cart";
 import {
   PolicyBlocked,
   approveCheckout,
@@ -74,5 +75,32 @@ describe("checkout", () => {
     expect(await getOrders(teamId)).toHaveLength(0);
     const events = await listAudit(teamId);
     expect(events.some((e) => e.action === "approval.rejected")).toBe(true);
+  });
+
+  it("re-checks policy at approval time", async () => {
+    const teamId = team(5);
+    await seedTeamDefaults(db, teamId);
+    await db
+      .update(policyRules)
+      .set({ valueJson: 500_000 })
+      .where(and(eq(policyRules.teamId, teamId), eq(policyRules.key, "daily_cap_minor")));
+    const offer = await pickOffer();
+    await buildCart(teamId, [{ offerId: offer.id, qty: 1 }]);
+    const first = await requestCheckout(teamId, "user_5");
+    const second = await requestCheckout(teamId, "user_5");
+    const order = await approveCheckout(first.id, "user_5", first.payloadHash);
+    expect(order.status).toBe("paid");
+    await expect(approveCheckout(second.id, "user_5", second.payloadHash)).rejects.toBeInstanceOf(PolicyBlocked);
+    expect(await getOrders(teamId)).toHaveLength(1);
+  });
+
+  it("creates exactly one open cart under concurrency", async () => {
+    const teamId = team(6);
+    await Promise.all([getCart(teamId), getCart(teamId), getCart(teamId)]);
+    const open = await db
+      .select()
+      .from(carts)
+      .where(and(eq(carts.teamId, teamId), eq(carts.status, "open")));
+    expect(open).toHaveLength(1);
   });
 });

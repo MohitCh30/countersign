@@ -10,6 +10,7 @@ export type CheckoutPayload = {
     offerId: string;
     name: string;
     merchant: string;
+    category: string;
     qty: number;
     unitPriceMinor: number;
   }[];

@@ -16,7 +16,7 @@ const user = "user_approval";
 
 const payload: CheckoutPayload = {
   cartId: "cart_1",
-  items: [{ offerId: "off_1", name: "Keyboard", merchant: "MegaMart", qty: 1, unitPriceMinor: 450000 }],
+  items: [{ offerId: "off_1", name: "Keyboard", merchant: "MegaMart", category: "accessories", qty: 1, unitPriceMinor: 450000 }],
   subtotalMinor: 450000,
   shippingMinor: 0,
   discountMinor: 0,

@@ -1,10 +1,10 @@
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { SignJWT, jwtVerify } from "jose";
 import { nanoid } from "nanoid";
 import { getConfig } from "./config";
 import { getDb } from "./db/client";
 import { seedTeamDefaults } from "./db/seed";
-import { carts, mcpTokens, messages, orders, pendingActions, sessions, teams, users } from "./db/schema";
+import { cartItems, carts, mcpTokens, messages, orderItems, orders, pendingActions, sessions, teams, users } from "./db/schema";
 
 export type SessionCtx = { userId: string; teamId: string; sessionId: string };
 
@@ -84,6 +84,14 @@ export async function getOrCreateSession(
 
 export async function resetSession(teamId: string, sessionId?: string): Promise<void> {
   const db = getDb();
+  const teamOrders = await db.select({ id: orders.id }).from(orders).where(eq(orders.teamId, teamId));
+  if (teamOrders.length > 0) {
+    await db.delete(orderItems).where(inArray(orderItems.orderId, teamOrders.map((o) => o.id)));
+  }
+  const teamCarts = await db.select({ id: carts.id }).from(carts).where(eq(carts.teamId, teamId));
+  if (teamCarts.length > 0) {
+    await db.delete(cartItems).where(inArray(cartItems.cartId, teamCarts.map((c) => c.id)));
+  }
   await db.delete(pendingActions).where(eq(pendingActions.teamId, teamId));
   await db.delete(orders).where(eq(orders.teamId, teamId));
   await db.delete(carts).where(eq(carts.teamId, teamId));

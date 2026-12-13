@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -101,7 +102,10 @@ export const carts = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("carts_team_idx").on(t.teamId)],
+  (t) => [
+    index("carts_team_idx").on(t.teamId),
+    uniqueIndex("carts_open_team_unique").on(t.teamId).where(sql`status = 'open'`),
+  ],
 );
 
 export const cartItems = pgTable("cart_items", {

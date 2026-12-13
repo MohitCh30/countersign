@@ -16,14 +16,10 @@ describe("parseConfig", () => {
     const c = parseConfig(valid);
     expect(c.databaseUrl).toBe(valid.DATABASE_URL);
     expect(c.databaseDriver).toBe("pg");
-    expect(c.llmMaxUsdPerRun).toBe(0.25);
   });
 
   it("throws on a missing SESSION_SECRET", () => {
     expect(() => parseConfig({ ...valid, SESSION_SECRET: undefined })).toThrow();
   });
 
-  it("throws on a non-numeric spend cap", () => {
-    expect(() => parseConfig({ ...valid, LLM_MAX_USD_PER_RUN: "abc" })).toThrow();
-  });
 });

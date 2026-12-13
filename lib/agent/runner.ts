@@ -25,23 +25,11 @@ const toolDescriptions: Record<ToolName, string> = {
   request_checkout: "Ask for checkout. This only creates a pending human approval; it does not pay.",
 };
 
-const retryingFetch: typeof fetch = async (input, init) => {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await fetch(input, init);
-    } catch (e) {
-      lastError = e;
-      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
-    }
-  }
-  throw lastError;
-};
-
-async function plan(input: string): Promise<PlannerOutput | null> {
+async function plan(input: string, signal?: AbortSignal): Promise<PlannerOutput | null> {
+  if (signal?.aborted) return null;
   try {
     const cfg = getConfig();
-    const client = new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase, fetch: retryingFetch });
+    const client = new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase });
     const res = await client.chat.completions.create({
       model: cfg.llmModel,
       messages: [
@@ -49,7 +37,7 @@ async function plan(input: string): Promise<PlannerOutput | null> {
         { role: "user", content: input.slice(0, 2000) },
       ],
       max_tokens: 300,
-    });
+    }, { signal });
     return parsePlannerOutput(res.choices[0]?.message?.content ?? "");
   } catch {
     return null;
@@ -85,6 +73,13 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
   };
   let eventCount = 0;
   const spans: SpanInput[] = [];
+  const flushSpans = async () => {
+    try {
+      await recordSpans(spans);
+    } catch {
+      // traces are best-effort
+    }
+  };
 
   const makeTool = (name: ToolName) =>
     tool({
@@ -174,12 +169,12 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
   setTracingDisabled(true);
   if (!opts.model) {
     setOpenAIAPI("chat_completions");
-    setDefaultOpenAIClient(new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase, fetch: retryingFetch }));
+    setDefaultOpenAIClient(new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase }));
   }
 
   try {
     yield { type: "run", runId };
-    const planned = opts.model ? null : await plan(opts.input);
+    const planned = opts.model ? null : await plan(opts.input, opts.signal);
     if (planned) {
       yield { type: "plan", goal: planned.goal, constraints: planned.constraints, nextAction: planned.nextAction, rationale: planned.rationale };
       spans.push({ runId, type: "llm", name: "planner", inputSummary: opts.input, outputSummary: JSON.stringify(planned) });
@@ -248,16 +243,13 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
       latencyMs,
       status: cancelled ? "blocked" : "ok",
     });
-    try {
-      await recordSpans(spans);
-    } catch {
-      // traces are best-effort
-    }
+    await flushSpans();
   } catch (e) {
     while (queue.length > 0) yield queue.shift()!;
     const aborted = Boolean(opts.signal?.aborted) || /abort/i.test((e as Error).name + (e as Error).message);
     const cause = (e as { cause?: unknown }).cause;
-    const message = `${(e as Error).name}: ${(e as Error).message}${cause ? ` (${String(cause).slice(0, 160)})` : ""}`;
+    if (cause) console.error("agent run failed:", cause);
+    const message = `${(e as Error).name}: ${(e as Error).message}`;
     if (aborted) yield { type: "done", final: "Stopped." };
     else yield { type: "error", message };
     try {
@@ -270,6 +262,7 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     } catch {
       // a bookkeeping failure must not hide the run error
     }
+    await flushSpans();
   }
 }
 
