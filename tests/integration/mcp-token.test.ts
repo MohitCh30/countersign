@@ -5,6 +5,12 @@ import { POST as mintPost } from "@/app/api/mcp/token/route";
 import { makeDb } from "@/lib/db/client";
 import { mcpTokens } from "@/lib/db/schema";
 import { hashToken, MAX_ACTIVE_TOKENS } from "@/lib/mcp/tokens";
+import { GET as approvalsGet } from "@/app/api/approvals/route";
+import { buildMcpServer } from "@/lib/mcp/server";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { seedCatalog } from "@/lib/db/seed";
+import { productOffers } from "@/lib/db/schema";
 import { getOrCreateSession } from "@/lib/session";
 
 const init = (token: string) =>
@@ -75,5 +81,33 @@ describe("MCP tokens", () => {
       .set({ expiresAt: new Date(Date.now() - 1000) })
       .where(eq(mcpTokens.tokenHash, hashToken(token)));
     expect((await mcpPost(init(token))).status).toBe(401);
+  });
+
+  it("an MCP checkout made with a minted token is visible to the browser session", async () => {
+    const { ctx, setCookie } = await getOrCreateSession(new Request("http://localhost/api/mcp/token"));
+    const cookie = setCookie!.split(";")[0];
+    await seedCatalog(makeDb(process.env.DATABASE_URL!, "pg"));
+    const [offer] = await makeDb(process.env.DATABASE_URL!, "pg")
+      .select()
+      .from(productOffers)
+      .limit(1);
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = buildMcpServer(ctx.teamId);
+    await server.connect(serverTransport);
+    const client = new Client({ name: "codex-like", version: "1.0.0" });
+    await client.connect(clientTransport);
+
+    await client.callTool({ name: "build_cart", arguments: { items: [{ offerId: offer.id, qty: 1 }] } });
+    const checkout = await client.callTool({ name: "request_checkout", arguments: {} });
+    const pendingId = JSON.parse((checkout.content as { text: string }[])[0].text).pendingActionId;
+
+    const list = (await (
+      await approvalsGet(new Request("http://localhost/api/approvals", { headers: { cookie } }))
+    ).json()) as { id: string }[];
+    expect(list.some((p) => p.id === pendingId)).toBe(true);
+
+    await client.close();
+    await server.close();
   });
 });

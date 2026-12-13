@@ -1,4 +1,5 @@
 import { Console } from "@/components/console";
+import { PendingApprovals } from "@/components/pending-approvals";
 import { ResetButton } from "@/components/reset-button";
 
 export default function Home() {
@@ -14,6 +15,7 @@ export default function Home() {
         <ResetButton />
       </div>
       <Console />
+      <PendingApprovals />
     </section>
   );
 }
