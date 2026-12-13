@@ -9,9 +9,9 @@ test.describe("countersign demo", () => {
     await page.getByRole("button", { name: "Send" }).click();
 
     await expect(page.getByText("build_cart", { exact: true }).first()).toBeVisible({ timeout: 120_000 });
-    await expect(page.getByRole("button", { name: "Approve and pay" })).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByRole("button", { name: "Sign and pay" })).toBeVisible({ timeout: 120_000 });
 
-    await page.getByRole("button", { name: "Approve and pay" }).click();
+    await page.getByRole("button", { name: "Sign and pay" }).click();
     await expect(page.getByText(/Paid\. Order/)).toBeVisible({ timeout: 30_000 });
 
     await page.goto("/orders");
