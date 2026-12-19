@@ -28,7 +28,7 @@ export default function AuditPage() {
       {data && data.length === 0 ? <p className="text-sm text-neutral-500">Nothing yet.</p> : null}
       <ul className="divide-y divide-neutral-100 text-sm">
         {(data ?? []).map((e) => (
-          <li key={e.id} className="flex gap-3 py-2">
+          <li key={e.id} className="flex flex-wrap gap-x-3 gap-y-1 py-2">
             <span className="w-40 font-mono text-xs text-neutral-500">
               {new Date(e.createdAt).toISOString().slice(11, 19)}
             </span>

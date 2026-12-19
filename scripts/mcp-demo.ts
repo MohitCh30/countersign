@@ -1,8 +1,7 @@
 import "dotenv/config";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-
-const url = new URL("https://countersign.mohitchdev.me/api/mcp");
+import type { Offer } from "../lib/shop/catalog";
 
 function parse(res: unknown) {
   const content = ((res as { content?: unknown }).content ?? []) as { type: string; text?: string }[];
@@ -15,8 +14,13 @@ function parse(res: unknown) {
 }
 
 async function main() {
+  const token = process.env.COUNTERSIGN_MCP_TOKEN;
+  if (!token || !process.env.APP_BASE_URL) {
+    throw new Error("Use a personal token from Connect and set APP_BASE_URL.");
+  }
+  const url = new URL("/api/mcp", process.env.APP_BASE_URL);
   const transport = new StreamableHTTPClientTransport(url, {
-    requestInit: { headers: { authorization: `Bearer ${process.env.MCP_DEMO_TOKEN}` } },
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
   });
   const client = new Client({ name: "countersign-demo", version: "1.0.0" });
   await client.connect(transport);
@@ -32,8 +36,9 @@ async function main() {
   const offers = parse(
     await client.callTool({ name: "get_offers", arguments: { productId: products[0].id } }),
   );
-  const cheapest = offers.filter((o: { inStock: boolean }) => o.inStock).sort((a: { priceMinor: number }, b: { priceMinor: number }) => a.priceMinor - b.priceMinor)[0];
-  console.log("cheapest offer:", cheapest.merchant, cheapest.priceMinor);
+  const cheapest = (offers as Offer[]).find((o) => o.inStock);
+  if (!cheapest) throw new Error("No in-stock offer.");
+  console.log("Lowest delivered price", cheapest.merchant, cheapest.priceMinor + cheapest.shippingMinor);
 
   const cart = parse(
     await client.callTool({ name: "build_cart", arguments: { items: [{ offerId: cheapest.id, qty: 1 }] } }),
@@ -41,16 +46,20 @@ async function main() {
   console.log("cart total:", cart.totalMinor);
 
   const pending = parse(await client.callTool({ name: "request_checkout", arguments: {} }));
-  console.log("PENDING APPROVAL:", JSON.stringify(pending));
+  if (!pending.pendingActionId) throw new Error("No receipt created.");
+  console.log("Review in the original browser", pending.pendingActionId);
 
   parse(await client.callTool({ name: "build_cart", arguments: { items: [{ offerId: cheapest.id, qty: 6 }] } }));
-  const blocked = parse(await client.callTool({ name: "request_checkout", arguments: {} }));
-  console.log("policy via MCP:", JSON.stringify(blocked));
+  const blocked = await client.callTool({ name: "request_checkout", arguments: {} });
+  if (!blocked.isError || !JSON.stringify(blocked.content).includes("QTY_CAP")) {
+    throw new Error("Expected an oversized cart to be blocked.");
+  }
+  console.log("The server blocked six keyboards.");
 
   await client.close();
 }
 
-main().catch((e) => {
-  console.error(e);
+main().catch(() => {
+  console.error("MCP demo failed. Check APP_BASE_URL, the catalogue and your personal token from Connect.");
   process.exit(1);
 });

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { getDb } from "../db/client";
-import { orderItems, orders, pendingActions } from "../db/schema";
+import type { Owner } from "../session";
+import type { Db } from "../db/client";
+import { orders, pendingActions } from "../db/schema";
 
 export type CheckoutPayload = {
   cartId: string;
@@ -39,11 +40,12 @@ export function hashPayload(payload: unknown, userId: string, expiresAt: string)
 }
 
 export async function createPendingAction(
+  db: Db,
   teamId: string,
   userId: string,
   payload: CheckoutPayload,
+  runId?: string,
 ): Promise<PendingActionRow> {
-  const db = getDb();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   const [row] = await db
     .insert(pendingActions)
@@ -51,6 +53,7 @@ export async function createPendingAction(
       id: `pa_${nanoid(10)}`,
       teamId,
       userId,
+      runId,
       type: "checkout",
       payloadJson: payload,
       payloadHash: hashPayload(payload, userId, expiresAt.toISOString()),
@@ -61,17 +64,18 @@ export async function createPendingAction(
 }
 
 export async function claimPendingAction(
+  db: Db,
   id: string,
-  userId: string,
+  { teamId, userId }: Owner,
   hash: string,
 ): Promise<PendingActionRow | null> {
-  const db = getDb();
   const rows = await db
     .update(pendingActions)
     .set({ status: "approved", decidedAt: new Date() })
     .where(
       and(
         eq(pendingActions.id, id),
+        eq(pendingActions.teamId, teamId),
         eq(pendingActions.userId, userId),
         eq(pendingActions.status, "pending"),
         eq(pendingActions.payloadHash, hash),
@@ -80,61 +84,4 @@ export async function claimPendingAction(
     )
     .returning();
   return rows[0] ?? null;
-}
-
-function isUniqueViolation(e: unknown): boolean {
-  const code = (x: unknown) =>
-    typeof x === "object" && x !== null ? (x as { code?: string }).code : undefined;
-  return code(e) === "23505" || code((e as { cause?: unknown })?.cause) === "23505";
-}
-
-export async function executeApproved(pending: PendingActionRow): Promise<OrderRow> {
-  const db = getDb();
-  const payload = pending.payloadJson as CheckoutPayload;
-  const expected = hashPayload(payload, pending.userId, pending.expiresAt.toISOString());
-  if (expected !== pending.payloadHash) {
-    await db
-      .update(pendingActions)
-      .set({ status: "rejected", decidedAt: new Date() })
-      .where(eq(pendingActions.id, pending.id));
-    throw new Error("approval payload integrity check failed");
-  }
-  try {
-    const [order] = await db
-      .insert(orders)
-      .values({
-        id: `ord_${nanoid(10)}`,
-        teamId: pending.teamId,
-        userId: pending.userId,
-        pendingActionId: pending.id,
-        subtotalMinor: payload.subtotalMinor,
-        shippingMinor: payload.shippingMinor,
-        discountMinor: payload.discountMinor,
-        totalMinor: payload.totalMinor,
-      })
-      .returning();
-    for (const it of payload.items) {
-      await db.insert(orderItems).values({
-        id: `oi_${nanoid(10)}`,
-        orderId: order.id,
-        offerId: it.offerId,
-        name: it.name,
-        merchant: it.merchant,
-        qty: it.qty,
-        unitPriceMinor: it.unitPriceMinor,
-      });
-    }
-    await db.update(pendingActions).set({ status: "executed" }).where(eq(pendingActions.id, pending.id));
-    return order;
-  } catch (e) {
-    if (isUniqueViolation(e)) {
-      const [existing] = await db
-        .select()
-        .from(orders)
-        .where(eq(orders.pendingActionId, pending.id))
-        .limit(1);
-      if (existing) return existing;
-    }
-    throw e;
-  }
 }

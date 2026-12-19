@@ -1,5 +1,5 @@
 import { desc, eq } from "drizzle-orm";
-import { getDb } from "./db/client";
+import { getDb, type Db } from "./db/client";
 import { auditEvents } from "./db/schema";
 
 export type AuditOutcome = "allowed" | "blocked" | "proposed";
@@ -13,8 +13,8 @@ export type AuditInput = {
   metadata?: Record<string, unknown>;
 };
 
-export async function audit(event: AuditInput): Promise<void> {
-  await getDb()
+export async function audit(event: AuditInput, db: Db = getDb()): Promise<void> {
+  await db
     .insert(auditEvents)
     .values({
       teamId: event.teamId,

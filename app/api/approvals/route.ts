@@ -1,11 +1,12 @@
 import { listPending } from "@/lib/shop/orders";
-import { getOrCreateSession } from "@/lib/session";
+import { getSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  const { ctx } = await getOrCreateSession(req);
-  const rows = await listPending(ctx.teamId);
+  const ctx = await getSession(req);
+  if (!ctx) return Response.json([]);
+  const rows = await listPending(ctx);
   return Response.json(
     rows.map((r) => ({
       id: r.id,

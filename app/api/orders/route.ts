@@ -1,9 +1,10 @@
 import { getOrders } from "@/lib/shop/orders";
-import { getOrCreateSession } from "@/lib/session";
+import { getSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  const { ctx } = await getOrCreateSession(req);
+  const ctx = await getSession(req);
+  if (!ctx) return Response.json([]);
   return Response.json(await getOrders(ctx.teamId));
 }

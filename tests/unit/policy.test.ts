@@ -37,6 +37,15 @@ describe("policy", () => {
     expect(evaluate("checkout", cart({ qty: 6 }), rules, ctx)).toMatchObject({ code: "QTY_CAP" });
   });
 
+  it("checks the combined quantity and fingerprint for a split offer in an older receipt", () => {
+    const single = cart({ qty: 6 });
+    const line = cart({ qty: 3 }).items[0];
+    const split = { ...single, items: [line, line] };
+    expect(evaluate("checkout", split, rules, ctx)).toMatchObject({ code: "QTY_CAP" });
+    expect(cartFingerprint(split.items)).toBe(cartFingerprint(single.items));
+    expect(line.qty).toBe(3);
+  });
+
   it("blocks a denied merchant", () => {
     expect(evaluate("checkout", cart({ merchant: "ShadyDeals" }), rules, ctx)).toMatchObject({
       code: "MERCHANT_DENIED",

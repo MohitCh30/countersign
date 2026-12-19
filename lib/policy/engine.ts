@@ -2,8 +2,18 @@ import { createHash } from "node:crypto";
 import type { CartLike, PolicyContext, PolicyDecision, PolicyRule } from "./rules";
 import { ruleValues } from "./rules";
 
+export function combineOffers<T extends { offerId: string; qty: number }>(items: T[]): T[] {
+  const byOffer = new Map<string, T>();
+  for (const item of items) {
+    const line = byOffer.get(item.offerId);
+    if (line) line.qty += item.qty;
+    else byOffer.set(item.offerId, { ...item });
+  }
+  return [...byOffer.values()];
+}
+
 export function cartFingerprint(items: { offerId: string; qty: number }[]): string {
-  const canonical = items
+  const canonical = combineOffers(items)
     .map((i) => `${i.offerId}:${i.qty}`)
     .sort()
     .join("|");
@@ -24,9 +34,10 @@ export function explain(
   const denylist = ruleValues.list(rules, "merchant_denylist");
   const categoryCaps = ruleValues.obj(rules, "category_caps");
 
-  for (const item of cart.items) {
+  for (const item of combineOffers(cart.items)) {
+    const spend = item.qty * item.unitPriceMinor;
     checks.push({ rule: "qty_cap", code: "QTY_CAP", pass: item.qty <= qtyCap, detail: `qty ${item.qty} <= ${qtyCap} (${item.offerId})` });
-    checks.push({ rule: "per_item_cap_minor", code: "ITEM_CAP", pass: item.lineTotalMinor <= itemCap, detail: `${item.lineTotalMinor} <= ${itemCap} minor (${item.offerId})` });
+    checks.push({ rule: "per_item_cap_minor", code: "ITEM_CAP", pass: spend <= itemCap, detail: `${spend} <= ${itemCap} minor (${item.offerId})` });
     checks.push({ rule: "merchant_denylist", code: "MERCHANT_DENIED", pass: !denylist.includes(item.merchant), detail: `${item.merchant} not denied` });
   }
 

@@ -16,7 +16,7 @@ export function ProductCards({ items }: { items: ProductSummaryUI[] }) {
         <article key={p.id} className="rounded-lg border border-neutral-200 p-3">
           <h3 className="text-sm font-medium">{p.name}</h3>
           <p className="text-xs text-neutral-500">{p.category}</p>
-          <p className="mt-1 text-sm font-semibold">{formatINR(p.minPriceMinor)}</p>
+          <p className="mt-1 text-sm font-semibold">Delivered from {formatINR(p.minPriceMinor)}</p>
           <p className="text-xs text-neutral-500">
             {p.merchantCount} merchant{p.merchantCount === 1 ? "" : "s"}
           </p>

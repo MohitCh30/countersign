@@ -4,7 +4,7 @@ import { policyRules } from "../db/schema";
 import { eq } from "drizzle-orm";
 import { applyCoupon, buildCart, getCart } from "../shop/cart";
 import { getOffers, getReviews, searchProducts } from "../shop/catalog";
-import { requestCheckout } from "../shop/orders";
+import { requestCheckout, type CheckoutSource } from "../shop/orders";
 import { toMinor } from "../money";
 
 export const argsSchemas = {
@@ -33,8 +33,18 @@ export const argsSchemas = {
 export type ToolName = keyof typeof argsSchemas;
 export const TOOL_NAMES = Object.keys(argsSchemas) as ToolName[];
 
+export const toolDescriptions: Record<ToolName, string> = {
+  search_products: "Search the product catalog by text, category or maximum delivered price for one unit (maxPriceRupees in rupees, including shipping). Valid categories: electronics, furniture, accessories. Omit category unless sure.",
+  get_offers: "List merchant offers (price, shipping, stock) for one product id.",
+  get_reviews: "Read a few reviews for one product id.",
+  build_cart: "Replace the cart with the given offer ids and quantities.",
+  apply_coupon: "Apply a coupon code to the cart.",
+  get_cart: "Read the current cart with server-computed totals.",
+  request_checkout: "Ask for checkout. This only creates a pending human approval; it does not pay.",
+};
+
 export function validateArgs(name: string, args: unknown): unknown {
-  if (!(name in argsSchemas)) throw new Error(`UNKNOWN_TOOL: ${name}`);
+  if (!Object.hasOwn(argsSchemas, name)) throw new Error(`UNKNOWN_TOOL: ${name}`);
   return argsSchemas[name as ToolName].parse(args);
 }
 
@@ -43,6 +53,7 @@ export async function dispatch(
   userId: string,
   name: string,
   args: unknown,
+  source?: CheckoutSource,
 ): Promise<unknown> {
   const parsed = validateArgs(name, args);
   switch (name as ToolName) {
@@ -67,7 +78,7 @@ export async function dispatch(
     case "get_cart":
       return getCart(teamId);
     case "request_checkout": {
-      const pending = await requestCheckout(teamId, userId);
+      const pending = await requestCheckout(teamId, userId, source);
       return {
         pendingActionId: pending.id,
         totalMinor: (pending.payloadJson as { totalMinor: number }).totalMinor,

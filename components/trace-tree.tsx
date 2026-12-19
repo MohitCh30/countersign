@@ -16,11 +16,13 @@ export function TraceTree({ spans }: { spans: Span[] }) {
     <ol className="space-y-2">
       {spans.map((s) => (
         <li key={s.id} className="rounded border border-neutral-200 p-3 text-sm">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className={`rounded px-2 py-0.5 text-xs font-medium ${badge[s.type]}`}>{s.type}</span>
             <span className="font-mono">{s.name}</span>
             <span className="ml-auto text-xs text-neutral-500">
-              {s.latencyMs} ms · {s.tokensIn + s.tokensOut} tokens · {s.status}
+              {s.latencyMs} ms · {s.status}
+              {s.type === "llm" && (s.tokensIn == null || s.tokensOut == null
+                ? " · token usage unknown" : ` · ${s.tokensIn + s.tokensOut} tokens`)}
             </span>
           </div>
           {s.inputSummary ? (

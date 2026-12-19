@@ -1,0 +1,48 @@
+name: Countersign checks
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: countersign
+          POSTGRES_PASSWORD: countersign
+          POSTGRES_DB: countersign_test
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd "pg_isready -U countersign -d countersign_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      # Match the lockfile until the Node types are aligned with Vitest.
+      - run: npm ci --legacy-peer-deps
+      - name: Use local test settings for every command
+        run: |
+          node --import tsx --import ./tests/setup.ts <<'NODE'
+          const keys = ["DATABASE_URL", "DATABASE_DRIVER", "SESSION_SECRET", "LLM_API_KEY", "LLM_API_BASE", "LLM_MODEL", "MCP_DEMO_TOKEN", "APP_BASE_URL"];
+          require("node:fs").appendFileSync(process.env.GITHUB_ENV, keys.map(k => k + "=" + process.env[k] + "\n").join(""));
+          NODE
+      - run: npm run db:migrate && npm run db:seed
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=2
+      - run: npm run evals
+      - run: npm run build
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:e2e -- receipts.spec.ts

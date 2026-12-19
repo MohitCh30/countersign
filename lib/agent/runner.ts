@@ -1,32 +1,23 @@
-import { Agent, Runner, setDefaultOpenAIClient, setOpenAIAPI, setTracingDisabled, tool } from "@openai/agents";
+import { Agent, Runner, assistant, user, setDefaultOpenAIClient, setOpenAIAPI, setTracingDisabled, tool } from "@openai/agents";
 import OpenAI from "openai";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
+import type { ChatMessage } from "../chat/history";
 import { getConfig } from "../config";
 import { getDb } from "../db/client";
 import { runs } from "../db/schema";
 import { runProgram, type ShopApi } from "../code/interpreter";
 import { finishRun, recordSpans, startRun, type SpanInput } from "../trace";
 import { PolicyBlocked } from "../shop/orders";
-import { argsSchemas, dispatch, TOOL_NAMES, type ToolName } from "./tools";
-import { PLANNER_PROMPT, parsePlannerOutput, SYSTEM_PROMPT, type PlannerOutput } from "./prompt";
+import { argsSchemas, dispatch, toolDescriptions, TOOL_NAMES, type ToolName } from "./tools";
+import { deliveredBudget, PLANNER_PROMPT, parsePlannerOutput, SYSTEM_PROMPT, type PlannerOutput } from "./prompt";
 import { LIMITS } from "./limits";
 import type { AgentEvent } from "./events";
 
 type AgentModel = ConstructorParameters<typeof Agent>[0]["model"];
 
-const toolDescriptions: Record<ToolName, string> = {
-  search_products: "Search the product catalog by text, category or max price (minor units). Valid categories: electronics, furniture, accessories. Omit category unless sure.",
-  get_offers: "List merchant offers (price, shipping, stock) for one product id.",
-  get_reviews: "Read a few reviews for one product id.",
-  build_cart: "Replace the cart with the given offer ids and quantities.",
-  apply_coupon: "Apply a coupon code to the cart.",
-  get_cart: "Read the current cart with server-computed totals.",
-  request_checkout: "Ask for checkout. This only creates a pending human approval; it does not pay.",
-};
-
-async function plan(input: string, signal?: AbortSignal): Promise<PlannerOutput | null> {
-  if (signal?.aborted) return null;
+async function plan(opts: RunAgentOptions, span: SpanInput): Promise<PlannerOutput | null> {
+  const started = Date.now();
   try {
     const cfg = getConfig();
     const client = new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase });
@@ -34,13 +25,22 @@ async function plan(input: string, signal?: AbortSignal): Promise<PlannerOutput 
       model: cfg.llmModel,
       messages: [
         { role: "system", content: PLANNER_PROMPT },
-        { role: "user", content: input.slice(0, 2000) },
+        ...(opts.history ?? []),
+        { role: "user", content: opts.input.slice(0, 2000) },
       ],
       max_tokens: 300,
-    }, { signal });
-    return parsePlannerOutput(res.choices[0]?.message?.content ?? "");
+    }, { signal: opts.signal });
+    span.tokensIn = res.usage?.prompt_tokens;
+    span.tokensOut = res.usage?.completion_tokens;
+    const result = parsePlannerOutput(res.choices[0]?.message?.content ?? "");
+    span.outputSummary = result.nextAction;
+    return result;
   } catch {
+    span.status = "error";
+    span.error = "Planner unavailable or returned an invalid plan";
     return null;
+  } finally {
+    span.latencyMs = Date.now() - started;
   }
 }
 
@@ -48,7 +48,7 @@ export type RunAgentOptions = {
   teamId: string;
   userId: string;
   input: string;
-  history?: string;
+  history?: ChatMessage[];
   signal?: AbortSignal;
   model?: AgentModel;
 };
@@ -81,58 +81,64 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     }
   };
 
+  let budgetMinor: number | undefined;
+  const invoke = async (name: ToolName, args: unknown) => {
+    opts.signal?.throwIfAborted();
+    const key = name + ":" + JSON.stringify(args);
+    const used = toolCounts.get(name) ?? 0;
+    const duplicate = seenCalls.has(key);
+    if (duplicate || used >= TOOL_BUDGET[name]) {
+      const code = duplicate ? "DUPLICATE_CALL" : "TOOL_BUDGET_EXCEEDED";
+      const result = { outcome: "error", code, reason: "Use the earlier results or ask the user." };
+      emit({ type: "tool", name, args, result, status: "error" });
+      spans.push({ runId, type: "tool", name, status: "blocked", error: code });
+      return result;
+    }
+    seenCalls.add(key);
+    toolCounts.set(name, used + 1);
+    emit({ type: "tool", name, args, status: "called" });
+    const t0 = Date.now();
+    try {
+      const result = await dispatch(opts.teamId, opts.userId, name, args, { runId, budgetMinor });
+      emit({ type: "tool", name, args, result, status: "ok" });
+      spans.push({ runId, type: "tool", name, latencyMs: Date.now() - t0,
+        outputSummary: Array.isArray(result) ? String(result.length) + " results" : undefined });
+      if (name === "request_checkout") {
+        const p = result as { pendingActionId: string; totalMinor: number; expiresAt: string };
+        emit({ type: "approval", pendingActionId: p.pendingActionId, totalMinor: p.totalMinor, expiresAt: p.expiresAt });
+        spans.push({ runId, type: "policy", name: "checkout.allowed", outputSummary: p.pendingActionId },
+          { runId, type: "approval", name: "approval.requested", outputSummary: p.pendingActionId });
+      }
+      return result;
+    } catch (e) {
+      const blocked = e instanceof PolicyBlocked;
+      const result = blocked
+        ? { outcome: "blocked", code: e.code, reason: e.reason, checks: e.checks }
+        : { outcome: "error", message: "Tool failed. Check the selection or try again." };
+      if (blocked) {
+        emit({ type: "policy", code: e.code, reason: e.reason, checks: e.checks });
+        spans.push({ runId, type: "policy", name: "checkout.blocked", status: "blocked", error: e.code });
+      }
+      emit({ type: "tool", name, args, result, status: "error" });
+      spans.push({ runId, type: "tool", name, latencyMs: Date.now() - t0,
+        status: blocked ? "blocked" : "error", error: blocked ? e.code : result.message });
+      return result;
+    }
+  };
   const makeTool = (name: ToolName) =>
     tool({
-      name,
-      description: toolDescriptions[name],
-      parameters: argsSchemas[name],
-      execute: async (args: unknown) => {
-        const callKey = `${name}:${JSON.stringify(args)}`;
-        if (seenCalls.has(callKey)) {
-          const dup = { outcome: "error", code: "DUPLICATE_CALL", reason: `${name} was already called with these arguments; use the earlier result.` };
-          emit({ type: "tool", name, args, result: dup, status: "error" });
-          return JSON.stringify(dup);
-        }
-        seenCalls.add(callKey);
-        const used = toolCounts.get(name) ?? 0;
-        if (used >= (TOOL_BUDGET[name] ?? 2)) {
-          const over = { outcome: "error", code: "TOOL_BUDGET_EXCEEDED", reason: `${name} was used ${used} times. Stop calling it: summarise what you have, or request_checkout if the cart is ready.` };
-          emit({ type: "tool", name, args, result: over, status: "error" });
-          return JSON.stringify(over);
-        }
-        toolCounts.set(name, used + 1);
-        emit({ type: "tool", name, args, status: "called" });
-        const t0 = Date.now();
-        try {
-          const result = await dispatch(opts.teamId, opts.userId, name, args);
-          emit({ type: "tool", name, args, result, status: "ok" });
-          spans.push({ runId, type: "tool", name, inputSummary: JSON.stringify(args), outputSummary: JSON.stringify(result), latencyMs: Date.now() - t0 });
-          if (name === "request_checkout") {
-            const p = result as { pendingActionId: string; totalMinor: number; expiresAt: string };
-            emit({ type: "approval", pendingActionId: p.pendingActionId, totalMinor: p.totalMinor, expiresAt: p.expiresAt });
-          }
-          return JSON.stringify(result);
-        } catch (e) {
-          const payload =
-            e instanceof PolicyBlocked
-              ? { outcome: "blocked", code: e.code, reason: e.reason, checks: e.checks }
-              : { outcome: "error", message: (e as Error).message };
-          if (e instanceof PolicyBlocked) emit({ type: "policy", code: e.code, reason: e.reason, checks: e.checks });
-          emit({ type: "tool", name, args, result: payload, status: "error" });
-          spans.push({ runId, type: "tool", name, inputSummary: JSON.stringify(args), outputSummary: JSON.stringify(payload), latencyMs: Date.now() - t0, status: e instanceof PolicyBlocked ? "blocked" : "error", error: payload.outcome === "blocked" ? payload.reason : payload.message });
-          return JSON.stringify(payload);
-        }
-      },
+      name, description: toolDescriptions[name], parameters: argsSchemas[name],
+      execute: async (args: unknown) => JSON.stringify(await invoke(name, args)),
     });
 
   const shopApi: ShopApi = {
-    searchProducts: (a) => dispatch(opts.teamId, opts.userId, "search_products", a),
-    getOffers: (id) => dispatch(opts.teamId, opts.userId, "get_offers", { productId: id }),
-    getReviews: (id) => dispatch(opts.teamId, opts.userId, "get_reviews", { productId: id }),
-    buildCart: (items) => dispatch(opts.teamId, opts.userId, "build_cart", { items }),
-    applyCoupon: (code) => dispatch(opts.teamId, opts.userId, "apply_coupon", { code }),
-    getCart: () => dispatch(opts.teamId, opts.userId, "get_cart", {}),
-    requestCheckout: () => dispatch(opts.teamId, opts.userId, "request_checkout", {}),
+    searchProducts: (a) => invoke("search_products", a ?? {}),
+    getOffers: (id) => invoke("get_offers", { productId: id }),
+    getReviews: (id) => invoke("get_reviews", { productId: id }),
+    buildCart: (items) => invoke("build_cart", { items }),
+    applyCoupon: (code) => invoke("apply_coupon", { code }),
+    getCart: () => invoke("get_cart", {}),
+    requestCheckout: () => invoke("request_checkout", {}),
   };
 
   const runCode = tool({
@@ -149,12 +155,12 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
           timeoutMs: LIMITS.codeTimeoutMs,
         });
         emit({ type: "code", source, calls: r.calls, status: "ok" });
-        spans.push({ runId, type: "code", name: "run_code", inputSummary: source, outputSummary: JSON.stringify(r.result).slice(0, 500), latencyMs: Date.now() - t0 });
+        spans.push({ runId, type: "code", name: "run_code", outputSummary: String(r.calls) + " shop calls", latencyMs: Date.now() - t0 });
         return JSON.stringify(r.result ?? null).slice(0, 4000);
-      } catch (e) {
+      } catch {
         emit({ type: "code", source, calls: 0, status: "error" });
-        spans.push({ runId, type: "code", name: "run_code", inputSummary: source, latencyMs: Date.now() - t0, status: "error", error: (e as Error).message });
-        return JSON.stringify({ outcome: "error", message: (e as Error).message });
+        spans.push({ runId, type: "code", name: "run_code", latencyMs: Date.now() - t0, status: "error", error: "Program failed" });
+        return JSON.stringify({ outcome: "error", message: "Program failed. Use the individual shop tools." });
       }
     },
   });
@@ -174,16 +180,23 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
 
   try {
     yield { type: "run", runId };
-    const planned = opts.model ? null : await plan(opts.input, opts.signal);
+    const planner: SpanInput = { runId, type: "llm", name: "planner" };
+    const planned = opts.model ? null : await plan(opts, planner);
+    if (!opts.model) spans.push(planner);
+    budgetMinor = deliveredBudget(opts.input, planned);
     if (planned) {
       yield { type: "plan", goal: planned.goal, constraints: planned.constraints, nextAction: planned.nextAction, rationale: planned.rationale };
-      spans.push({ runId, type: "llm", name: "planner", inputSummary: opts.input, outputSummary: JSON.stringify(planned) });
     }
-    const agentInput = planned
+    const current = planned
       ? `${opts.input}
 
 [Your initial plan: ${JSON.stringify(planned)}]`
       : opts.input;
+    const agentInput = [
+      ...(opts.history ?? []).map((m) => m.role === "user" ? user(m.content) : assistant(m.content)),
+      user(current),
+    ];
+    const loopStart = Date.now();
     const runner = new Runner({ tracingDisabled: true });
     const streamed = await runner.run(agent, agentInput, {
       stream: true,
@@ -214,19 +227,20 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     }
     while (queue.length > 0) yield queue.shift()!;
     const cancelled = Boolean(opts.signal?.aborted) || cancelledByServer;
-    const usage = (
-      streamed.state as { usage?: { inputTokens?: number; outputTokens?: number } }
-    ).usage;
-    const tokensIn = usage?.inputTokens ?? 0;
-    const tokensOut = usage?.outputTokens ?? 0;
+    const usage = streamed.state.usage;
+    const measured = usage.inputTokens + usage.outputTokens > 0;
+    const tokensIn = measured ? usage.inputTokens : undefined;
+    const tokensOut = measured ? usage.outputTokens : undefined;
+    const total = (value?: number, planning?: number) =>
+      value === undefined || (!opts.model && planning === undefined) ? undefined : value + (planning ?? 0);
+    const loopMs = Date.now() - loopStart;
     const latencyMs = Date.now() - started;
-    yield { type: "done", final: cancelled ? "Stopped." : String(streamed.finalOutput ?? "") };
     try {
       await finishRun(runId, {
         status: cancelled ? "cancelled" : "done",
         turns: eventCount,
-        tokensIn,
-        tokensOut,
+        tokensIn: total(tokensIn, planner.tokensIn),
+        tokensOut: total(tokensOut, planner.tokensOut),
         latencyMs,
         cancelReason: cancelled ? "user_stop" : undefined,
       });
@@ -237,19 +251,17 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
       runId,
       type: "llm",
       name: "agent_loop",
-      inputSummary: opts.input,
       tokensIn,
       tokensOut,
-      latencyMs,
+      latencyMs: loopMs,
       status: cancelled ? "blocked" : "ok",
     });
     await flushSpans();
+    yield { type: "done", final: cancelled ? "Stopped." : String(streamed.finalOutput ?? "") };
   } catch (e) {
     while (queue.length > 0) yield queue.shift()!;
     const aborted = Boolean(opts.signal?.aborted) || /abort/i.test((e as Error).name + (e as Error).message);
-    const cause = (e as { cause?: unknown }).cause;
-    if (cause) console.error("agent run failed:", cause);
-    const message = `${(e as Error).name}: ${(e as Error).message}`;
+    const message = "The agent could not finish. Check pending receipts before retrying.";
     if (aborted) yield { type: "done", final: "Stopped." };
     else yield { type: "error", message };
     try {

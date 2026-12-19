@@ -21,6 +21,15 @@ describe("catalog", () => {
     expect(rows.every((r) => r.minPriceMinor <= 500000)).toBe(true);
   });
 
+  it("filters and sorts by delivered prices, with stable IDs for follow-ups", async () => {
+    const below = await searchProducts({ query: "lamp", maxPriceMinor: 150_000 });
+    expect(below).toEqual([]);
+    const at = await searchProducts({ query: "lamp", maxPriceMinor: 154_800 });
+    expect(at[0]).toMatchObject({ minPriceMinor: 154_800, bestOfferId: "off_desk-lamp_megamart" });
+    const all = await searchProducts();
+    expect(all.map((p) => p.minPriceMinor)).toEqual(all.map((p) => p.minPriceMinor).sort((a, b) => a - b));
+  });
+
   it("caps the limit at 10", async () => {
     const rows = await searchProducts({ limit: 100 });
     expect(rows.length).toBeLessThanOrEqual(10);

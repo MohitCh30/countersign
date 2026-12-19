@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { getDb } from "./db/client";
+import { getDb, type Db } from "./db/client";
 import { runs, traces } from "./db/schema";
 
 export type SpanType = "llm" | "tool" | "code" | "policy" | "approval";
@@ -29,9 +29,9 @@ export async function startRun(teamId: string, goal: string): Promise<string> {
   return id;
 }
 
-export async function recordSpans(spans: SpanInput[]): Promise<void> {
+export async function recordSpans(spans: SpanInput[], db: Db = getDb()): Promise<void> {
   if (spans.length === 0) return;
-  await getDb().insert(traces).values(spans.map(toRow));
+  await db.insert(traces).values(spans.map(toRow));
 }
 
 function toRow(span: SpanInput) {
@@ -42,8 +42,8 @@ function toRow(span: SpanInput) {
     name: span.name,
     inputSummary: span.inputSummary?.slice(0, 500),
     outputSummary: span.outputSummary?.slice(0, 500),
-    tokensIn: span.tokensIn ?? 0,
-    tokensOut: span.tokensOut ?? 0,
+    tokensIn: span.tokensIn ?? null,
+    tokensOut: span.tokensOut ?? null,
     latencyMs: span.latencyMs ?? 0,
     status: span.status ?? "ok",
     error: span.error?.slice(0, 500),
@@ -66,8 +66,8 @@ export async function finishRun(
     .set({
       status: patch.status,
       turns: patch.turns ?? 0,
-      tokensIn: patch.tokensIn ?? 0,
-      tokensOut: patch.tokensOut ?? 0,
+      tokensIn: patch.tokensIn ?? null,
+      tokensOut: patch.tokensOut ?? null,
       latencyMs: patch.latencyMs ?? 0,
       cancelReason: patch.cancelReason?.slice(0, 300),
     })

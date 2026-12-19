@@ -10,7 +10,7 @@ export default function PolicyPage() {
     <section className="space-y-3">
       <h1 className="text-xl font-semibold">Policy</h1>
       <p className="text-sm text-neutral-600">
-        These rules are enforced by the server, not by the model. Amounts are in paise.
+        The server checks quantities per offer and the daily budget in UTC. Amounts are in paise.
       </p>
       {loading ? <p className="text-sm text-neutral-500">Loading…</p> : null}
       {error ? <p className="text-sm text-red-600">{error}</p> : null}

@@ -2,14 +2,15 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
-import { getOrCreateSession } from "@/lib/session";
+import { getSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 const bodySchema = z.object({ runId: z.string().min(1).max(64).optional() });
 
 export async function POST(req: Request) {
-  const { ctx } = await getOrCreateSession(req);
+  const ctx = await getSession(req);
+  if (!ctx) return Response.json({ cancelled: false });
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "invalid body" }, { status: 400 });
   const db = getDb();
