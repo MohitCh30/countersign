@@ -29,7 +29,7 @@ export default function TracesPage() {
   return (
     <section className="space-y-3">
       <h1 className="text-xl font-semibold">Traces</h1>
-      <p className="text-sm text-neutral-600">Every LLM step, tool call, code program and approval, with latency.</p>
+      <p className="text-sm text-neutral-600">Agent runs, planner and model totals, tools and checkout decisions. Refresh after deciding a receipt.</p>
       {loading ? <p className="text-sm text-neutral-500">Loading…</p> : null}
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
       {data && data.runs.length === 0 ? <p className="text-sm text-neutral-500">No runs yet.</p> : null}

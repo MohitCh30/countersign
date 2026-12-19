@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { getDb } from "../db/client";
+import { teamTransaction, type Db } from "../db/client";
+import { combineOffers } from "../policy/engine";
 import { cartItems, carts, productOffers, products } from "../db/schema";
 
 export type CartLine = {
@@ -27,8 +28,7 @@ const COUPONS: Record<string, (subtotalMinor: number) => number> = {
   SAVE10: (subtotal) => Math.min(Math.round(subtotal / 10), 50_000),
 };
 
-async function openCart(teamId: string) {
-  const db = getDb();
+async function openCart(db: Db, teamId: string) {
   const [existing] = await db
     .select()
     .from(carts)
@@ -56,38 +56,43 @@ export async function buildCart(
   if (items.length === 0) throw new Error("cart is empty");
   for (const it of items) {
     if (!Number.isInteger(it.qty) || it.qty <= 0) throw new Error("qty must be a positive integer");
-    if (it.qty > 999) throw new Error("qty too large");
   }
-  const db = getDb();
-  const offers = await db
-    .select()
-    .from(productOffers)
-    .where(inArray(productOffers.id, items.map((i) => i.offerId)));
-  const byId = new Map(offers.map((o) => [o.id, o]));
-  for (const it of items) {
-    const o = byId.get(it.offerId);
-    if (!o) throw new Error(`unknown offer ${it.offerId}`);
-    if (!o.inStock) throw new Error(`offer ${it.offerId} is out of stock`);
-  }
-  const cart = await openCart(teamId);
-  await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
-  await db.insert(cartItems).values(
-    items.map((it) => ({
-      id: `ci_${nanoid(10)}`,
-      cartId: cart.id,
-      offerId: it.offerId,
-      qty: it.qty,
-      unitPriceMinor: byId.get(it.offerId)!.priceMinor,
-    })),
-  );
-  await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cart.id));
-  return getCart(teamId);
+  const lines = combineOffers(items);
+  if (lines.some((line) => line.qty > 999)) throw new Error("qty too large");
+  return teamTransaction(teamId, async (db) => {
+    const offers = await db
+      .select()
+      .from(productOffers)
+      .where(inArray(productOffers.id, lines.map((i) => i.offerId)));
+    const byId = new Map(offers.map((o) => [o.id, o]));
+    for (const it of lines) {
+      const o = byId.get(it.offerId);
+      if (!o) throw new Error(`unknown offer ${it.offerId}`);
+      if (!o.inStock) throw new Error(`offer ${it.offerId} is out of stock`);
+    }
+    const cart = await openCart(db, teamId);
+    await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+    await db.insert(cartItems).values(
+      lines.map((it) => ({
+        id: `ci_${nanoid(10)}`,
+        cartId: cart.id,
+        offerId: it.offerId,
+        qty: it.qty,
+        unitPriceMinor: byId.get(it.offerId)!.priceMinor,
+      })),
+    );
+    await db.update(carts).set({ updatedAt: new Date() }).where(eq(carts.id, cart.id));
+    return readCart(db, teamId);
+  });
 }
 
-export async function getCart(teamId: string): Promise<CartView> {
-  const db = getDb();
-  const cart = await openCart(teamId);
-  const rows = await db
+export function getCart(teamId: string): Promise<CartView> {
+  return teamTransaction(teamId, (db) => readCart(db, teamId));
+}
+
+export async function readCart(db: Db, teamId: string): Promise<CartView> {
+  const cart = await openCart(db, teamId);
+  const rows = combineOffers(await db
     .select({
       offerId: cartItems.offerId,
       qty: cartItems.qty,
@@ -100,7 +105,7 @@ export async function getCart(teamId: string): Promise<CartView> {
     .from(cartItems)
     .innerJoin(productOffers, eq(cartItems.offerId, productOffers.id))
     .innerJoin(products, eq(productOffers.productId, products.id))
-    .where(eq(cartItems.cartId, cart.id));
+    .where(eq(cartItems.cartId, cart.id)));
 
   const items: CartLine[] = rows.map((r) => ({
     offerId: r.offerId,
@@ -126,12 +131,13 @@ export async function getCart(teamId: string): Promise<CartView> {
 }
 
 export async function applyCoupon(teamId: string, code: string): Promise<CartView> {
-  if (!COUPONS[code]) throw new Error("unknown coupon");
-  const cart = await openCart(teamId);
-  const db = getDb();
-  await db
-    .update(carts)
-    .set({ couponCode: code, updatedAt: new Date() })
-    .where(eq(carts.id, cart.id));
-  return getCart(teamId);
+  if (!Object.hasOwn(COUPONS, code)) throw new Error("unknown coupon");
+  return teamTransaction(teamId, async (db) => {
+    const cart = await openCart(db, teamId);
+    await db
+      .update(carts)
+      .set({ couponCode: code, updatedAt: new Date() })
+      .where(eq(carts.id, cart.id));
+    return readCart(db, teamId);
+  });
 }

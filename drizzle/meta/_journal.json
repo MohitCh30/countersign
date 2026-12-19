@@ -29,6 +29,13 @@
       "when": 1797144297737,
       "tag": "0003_nice_boomerang",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797669053313,
+      "tag": "0004_approval_ownership_and_usage",
+      "breakpoints": true
     }
   ]
 }

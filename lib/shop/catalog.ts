@@ -7,6 +7,7 @@ export type ProductSummary = {
   name: string;
   category: string;
   minPriceMinor: number;
+  bestOfferId: string;
   merchantCount: number;
 };
 
@@ -49,22 +50,31 @@ export async function searchProducts(
   for (const p of rows) {
     const inStock = offers.filter((o) => o.productId === p.id && o.inStock);
     if (inStock.length === 0) continue;
-    const minPriceMinor = Math.min(...inStock.map((o) => o.priceMinor));
+    const [best] = inStock.sort(compareDelivered);
+    const minPriceMinor = best.priceMinor + best.shippingMinor;
     if (q.maxPriceMinor !== undefined && minPriceMinor > q.maxPriceMinor) continue;
     out.push({
       id: p.id,
       name: p.name,
       category: p.category,
       minPriceMinor,
+      bestOfferId: best.id,
       merchantCount: inStock.length,
     });
   }
-  return out.slice(0, limit);
+  return out.sort((a, b) => a.minPriceMinor - b.minPriceMinor || a.id.localeCompare(b.id)).slice(0, limit);
+}
+
+function compareDelivered(a: Offer, b: Offer) {
+  return Number(b.inStock) - Number(a.inStock)
+    || (a.priceMinor + a.shippingMinor) - (b.priceMinor + b.shippingMinor)
+    || a.id.localeCompare(b.id);
 }
 
 export async function getOffers(productId: string): Promise<Offer[]> {
   const db = getDb();
-  return db.select().from(productOffers).where(eq(productOffers.productId, productId));
+  const offers = await db.select().from(productOffers).where(eq(productOffers.productId, productId));
+  return offers.sort(compareDelivered);
 }
 
 export async function getReviews(productId: string, limit = 3): Promise<Review[]> {

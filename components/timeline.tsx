@@ -1,7 +1,6 @@
 "use client";
 
 import type { AgentEvent } from "@/lib/agent/events";
-import { ApprovalCard } from "./approval-card";
 import { ComparisonTable, type OfferUI } from "./comparison-table";
 import { ProductCards, type ProductSummaryUI } from "./product-card";
 
@@ -56,7 +55,7 @@ function ToolUI({ name, result }: { name: string; result: unknown }) {
   if (name === "get_offers" && "merchant" in first && "priceMinor" in first) {
     return (
       <div className="mt-2">
-        <ComparisonTable offers={result as OfferUI[]} />
+        <div className="overflow-x-auto"><ComparisonTable offers={result as OfferUI[]} /></div>
       </div>
     );
   }
@@ -145,7 +144,7 @@ function RenderEvent({
         </div>
       );
     case "approval":
-      return <ApprovalCard pendingActionId={e.pendingActionId} />;
+      return <p className="text-sm">Requested human review for receipt {e.pendingActionId}.</p>;
     case "done":
       if (streamedText && e.final !== "Stopped.") {
         return <p className="text-xs uppercase tracking-wide text-neutral-400">run complete</p>;

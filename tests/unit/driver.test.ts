@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveDriver } from "@/lib/db/client";
 
 describe("resolveDriver", () => {
-  it("always uses neon-http on Workers", () => {
+  it("always selects Neon on Workers", () => {
     expect(resolveDriver("postgres://localhost/db", "pg", true)).toBe("neon");
   });
   it("honours an explicit driver off Workers", () => {

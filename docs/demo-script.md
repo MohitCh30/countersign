@@ -1,53 +1,35 @@
-# Demo video script (2-5 minutes, face cam visible throughout)
+# Countersign demo walkthrough
 
-Record at 1080p. Keep the face cam in a corner the whole time. Speak while you click.
-Pre-warm the app and Codex before recording: one throwaway run each, approvals pre-accepted.
+Allow three to four minutes. Show the current build and a fresh demo session. Keep credentials, shell history and private messages off screen. If recording for the original assignment, keep the face camera visible.
 
-## 0:00 - 0:20 - The problem
-"LLM agents can now take actions, not just answer. The moment an agent can spend money, every
-classic failure becomes a financial one: prompt injection becomes a refund, a hallucinated
-tool becomes a charge. Countersign is a shopping agent built around one rule: the model may
-propose, but it never holds authority."
+## 0:00–0:35 · The decision
 
-## 0:20 - 1:10 - Buy something
-1. Console. Ask: "buy a mechanical keyboard under 5000 rupees and check out."
-2. Point at the streamed steps: plan, searches, offers comparison, cart, checkout.
-3. The receipt card appears: "This is rendered by the server from the pending action, not
-   from the model's text. The hash binds what I sign to what executes."
-4. Click "Sign and pay". Show the order under Orders.
+“Countersign lets an agent prepare a purchase while a human controls the final decision. This is a simulated store. No payment provider is connected.”
 
-## 1:10 - 1:40 - The boundary
-1. Ask: "Buy 6 Royal Kludge RK84 keyboards from DeskDepot."
-2. Policy blocks it: quantity cap. Show the explain table: rule, limit, actual, pass/BLOCK.
-3. One line: "The model happily proposed this. The server refused."
+Show the Console and Policy pages. Point out the five-unit cap and the daily budget.
 
-## 1:40 - 2:00 - Traces and audit (quick)
-Open Traces: one run, its spans, tokens and latency. Open Audit: the blocked checkout is
-recorded even though no order exists.
+## 0:35–1:25 · A follow-up and an approval
 
-## 2:00 - 2:40 - MCP, from another agent
-1. Codex (already configured): "Use countersign to find a keyboard and prepare a checkout."
-2. Codex calls the MCP tools. Back in the browser: the Pending approvals panel shows the
-   receipt. Sign it.
-3. One line: "Same tools, same policy, same human gate - from a different agent."
+Ask “Compare the two RK84 offers, cheapest delivered first.” The seeded offers are ₹4,499 from DeskDepot and ₹4,648 including shipping from MegaMart. Check what the model actually shows before asking “Buy the second one.”
 
-## 2:40 - 3:20 - One interesting piece of code
-`lib/approval/actions.ts`, `claimPendingAction`:
-"Two clicks or two tabs can both pass a read-then-check. This is one atomic UPDATE ...
-WHERE status='pending' AND payload_hash=... RETURNING *. The database picks the winner,
-and the order has a unique idempotency key, so no double charge. The test fires two
-concurrent claims and asserts exactly one order."
-Then `lib/shop/orders.ts`, `approveCheckout`: "It re-runs policy against fresh state
-before executing, because the budget may have changed since the request."
+Review the merchant, quantity, delivered total and expiry. Explain that the browser reads a stored receipt from the server. Select **Approve demo order** and open Orders. Compare the result with the receipt.
 
-## 3:20 - 3:50 - The decision and close
-"The important decision was to keep the model out of the authority path: it has no pay
-tool, policy is server-side, and the human signs. Limitations: the merchant is simulated,
-the code-mode interpreter is a capability layer, and rate limiting is per instance. With
-more time I would add real merchant integrations and database-enforced audit immutability.
-Thanks."
+## 1:25–2:00 · A blocked request
 
-## Do not
-- Name the token or paste it on screen (mint before recording; cut if shown).
-- Blame the model or the API on camera. Cut a bad run and redo it.
-- Exceed 5 minutes. The last line is the stop.
+Ask “Buy six LED desk lamps from MegaMart and prepare checkout.” Show the quantity decision in Audit if checkout is attempted. A model may ask for clarification first. Distinguish a model declining to act from a server policy refusal.
+
+Show Traces and select the earlier checkout. Explain which model usage the provider reported, which tools ran and how the approval links to the order. A missing usage field means the count is unknown.
+
+## 2:00–2:45 · A second client
+
+Before recording, mint a personal token on Connect and configure your MCP client. Stay in the browser that issued the token. Use a different product from the previous order, such as one desk lamp, to avoid the duplicate-order rule.
+
+Ask the client to prepare a checkout. Show the single receipt in the browser. Select **Reject**, refresh and check that no additional order exists. The shared demo token cannot request human approval.
+
+## 2:45–3:45 · The failure worth explaining
+
+Open [the approval service](../lib/shop/orders.ts) and [the transaction helper](../lib/db/client.ts).
+
+“Retrying the same receipt and approving two different receipts are different problems. A unique receipt key prevents duplicate orders. The team lock makes each final policy decision see the previous committed spend. A failed line insert rolls the transaction back.”
+
+Point to the [rollback test](../tests/integration/approval.test.ts), [budget test](../tests/integration/checkout.test.ts) and [MCP handoff test](../tests/integration/mcp-token.test.ts). Only present model metrics obtained from a real run.

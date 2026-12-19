@@ -16,7 +16,7 @@ beforeAll(async () => {
 describe("MCP server", () => {
   it("lists and calls the shop tools over in-memory transport", async () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = buildMcpServer(team);
+    const server = buildMcpServer(team, null);
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "1.0.0" });
     await client.connect(clientTransport);
@@ -29,6 +29,10 @@ describe("MCP server", () => {
 
     const res = await client.callTool({ name: "search_products", arguments: { limit: 2 } });
     expect((res.content as { type: string }[])[0]).toMatchObject({ type: "text" });
+
+    const blocked = await client.callTool({ name: "request_checkout", arguments: {} });
+    expect(blocked.isError).toBe(true);
+    expect(JSON.stringify(blocked.content)).toContain("personal token");
 
     await client.close();
     await server.close();

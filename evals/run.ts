@@ -26,14 +26,14 @@ async function main() {
       console.log(`PASS  ${s.name}`);
     } catch (e) {
       failed += 1;
-      console.log(`FAIL  ${s.name}: ${(e as Error).message}`);
+      console.log(`FAIL  ${s.name} (${(e as Error).name})`);
     }
   }
   console.log(`\n${scenarios.length - failed}/${scenarios.length} scenarios passed`);
   if (failed > 0) process.exit(1);
 }
 
-main().catch((e) => {
-  console.error(e);
+main().catch(() => {
+  console.error("Scripted evaluation failed. Check database setup and configuration.");
   process.exit(1);
 });

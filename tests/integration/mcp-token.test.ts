@@ -6,11 +6,10 @@ import { makeDb } from "@/lib/db/client";
 import { mcpTokens } from "@/lib/db/schema";
 import { hashToken, MAX_ACTIVE_TOKENS } from "@/lib/mcp/tokens";
 import { GET as approvalsGet } from "@/app/api/approvals/route";
-import { buildMcpServer } from "@/lib/mcp/server";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { POST as decide } from "@/app/api/approvals/[id]/route";
+import { getOrders } from "@/lib/shop/orders";
+import { listAudit } from "@/lib/audit";
 import { seedCatalog } from "@/lib/db/seed";
-import { productOffers } from "@/lib/db/schema";
 import { getOrCreateSession } from "@/lib/session";
 
 const init = (token: string) =>
@@ -83,31 +82,57 @@ describe("MCP tokens", () => {
     expect((await mcpPost(init(token))).status).toBe(401);
   });
 
-  it("an MCP checkout made with a minted token is visible to the browser session", async () => {
-    const { ctx, setCookie } = await getOrCreateSession(new Request("http://localhost/api/mcp/token"));
-    const cookie = setCookie!.split(";")[0];
+  it("lets only the minting visitor approve or reject HTTP checkouts from a fresh Connect page", async () => {
     await seedCatalog(makeDb(process.env.DATABASE_URL!, "pg"));
-    const [offer] = await makeDb(process.env.DATABASE_URL!, "pg")
-      .select()
-      .from(productOffers)
-      .limit(1);
-
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = buildMcpServer(ctx.teamId);
-    await server.connect(serverTransport);
-    const client = new Client({ name: "codex-like", version: "1.0.0" });
-    await client.connect(clientTransport);
-
-    await client.callTool({ name: "build_cart", arguments: { items: [{ offerId: offer.id, qty: 1 }] } });
-    const checkout = await client.callTool({ name: "request_checkout", arguments: {} });
-    const pendingId = JSON.parse((checkout.content as { text: string }[])[0].text).pendingActionId;
-
-    const list = (await (
-      await approvalsGet(new Request("http://localhost/api/approvals", { headers: { cookie } }))
-    ).json()) as { id: string }[];
-    expect(list.some((p) => p.id === pendingId)).toBe(true);
-
-    await client.close();
-    await server.close();
+    const minted = await mintPost(new Request("http://localhost/api/mcp/token", { method: "POST" }));
+    expect(minted.status).toBe(200);
+    const cookie = minted.headers.get("set-cookie")!.split(";")[0];
+    const { token } = await minted.json();
+    const { ctx } = await getOrCreateSession(new Request("http://localhost", { headers: { cookie } }));
+    const stranger = (await getOrCreateSession(new Request("http://localhost"))).setCookie!.split(";")[0];
+    const receipts = async (session = cookie) => {
+      const r = await approvalsGet(new Request("http://localhost/api/approvals", { headers: { cookie: session } }));
+      return r.json() as Promise<{ id: string; payloadHash: string }[]>;
+    };
+    const call = async (name: string, args: unknown) => {
+      const req = new Request("http://localhost/api/mcp", {
+        method: "POST", headers: init(token).headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const res = await mcpPost(req);
+      expect(res.status).toBe(200);
+      const { result } = await res.json();
+      expect(result.isError).toBeFalsy();
+      return JSON.parse(result.content[0].text);
+    };
+    const request = async () => {
+      const { pendingActionId: id } = await call("request_checkout", {});
+      const [receipt] = await receipts();
+      expect(receipt.id).toBe(id);
+      return (decision: "approve" | "reject", session = cookie) =>
+        decide(new Request(`http://localhost/api/approvals/${id}`, {
+          method: "POST", headers: { cookie: session },
+          body: JSON.stringify({ decision, payloadHash: receipt.payloadHash }),
+        }), { params: Promise.resolve({ id }) });
+    };
+    await call("build_cart", { items: [{ offerId: "off_desk-lamp_megamart", qty: 1 }] });
+    const first = await request();
+    expect(await receipts(stranger)).toEqual([]);
+    expect((await first("reject", stranger)).status).toBe(409);
+    expect((await first("approve", stranger)).status).toBe(409);
+    expect((await first("reject")).status).toBe(200);
+    expect((await first("reject")).status).toBe(409);
+    expect(await receipts()).toEqual([]);
+    const second = await request();
+    const order = await second("approve");
+    expect(order.status).toBe(200);
+    expect(await order.json()).toMatchObject({ teamId: ctx.teamId, userId: ctx.userId });
+    expect((await second("approve")).status).toBe(200);
+    expect((await second("approve", stranger)).status).toBe(409);
+    expect(await receipts()).toEqual([]);
+    expect(await getOrders(ctx.teamId)).toHaveLength(1);
+    expect(await listAudit(ctx.teamId)).toContainEqual(expect.objectContaining({
+      actor: "mcp", action: "approval.requested",
+    }));
   });
 });

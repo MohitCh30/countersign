@@ -1,10 +1,12 @@
 import { eq } from "drizzle-orm";
+import { Usage } from "@openai/agents";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ScriptedModel, assistantMessage, functionCall, modelResponse } from "@openai/agents/testing";
 import type { AgentEvent } from "@/lib/agent/events";
 import { runAgent, type RunAgentOptions } from "@/lib/agent/runner";
 import { makeDb } from "@/lib/db/client";
-import { runs } from "@/lib/db/schema";
+import { runs, traces } from "@/lib/db/schema";
+import { approveCheckout, listPending } from "@/lib/shop/orders";
 import { seedCatalog, seedTeamDefaults } from "@/lib/db/seed";
 
 const db = makeDb(process.env.DATABASE_URL!, "pg");
@@ -97,5 +99,49 @@ describe("agent runner", () => {
       signal: ac.signal,
     });
     expect(events.at(-1)).toEqual({ type: "done", final: "Stopped." });
+  });
+
+  it("shows one code-mode receipt, traces policy and binds the decision to the run", async () => {
+    const owner = { teamId: team + "_code", userId: user };
+    await seedTeamDefaults(db, owner.teamId);
+    const model = new ScriptedModel([
+      modelResponse([functionCall("run_code", {
+        source: 'shop.buildCart([{offerId:"off_desk-lamp_megamart",qty:1}]); shop.requestCheckout()',
+      }, { callId: "code" })]),
+      modelResponse([functionCall("request_checkout", {}, { callId: "repeat" })]),
+      modelResponse({ output: [assistantMessage("Review the receipt.")],
+        usage: new Usage({ requests: 1, inputTokens: 37, outputTokens: 12, totalTokens: 49 }) }),
+    ]);
+    const events = await collect({ ...owner, input: "buy one desk lamp", model });
+    expect(events.filter((e) => e.type === "approval")).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "tool", result: expect.objectContaining({ code: "DUPLICATE_CALL" }),
+    }));
+    const receipts = await listPending(owner);
+    expect(receipts).toHaveLength(1);
+    const [p] = receipts;
+    const order = await approveCheckout(p.id, owner, p.payloadHash);
+    const [run] = await db.select().from(runs).where(eq(runs.teamId, owner.teamId));
+    expect(run).toMatchObject({ id: p.runId, tokensIn: 37, tokensOut: 12 });
+    const spans = await db.select().from(traces).where(eq(traces.runId, run.id));
+    expect(spans.map((s) => s.type)).toEqual(expect.arrayContaining(["policy", "code", "approval", "tool", "llm"]));
+    expect(spans.find((s) => s.name === "approval.granted")?.outputSummary).toContain(order.id);
+  });
+
+  it("checks the delivered budget even if the model ignores the search limit", async () => {
+    const owner = { teamId: team + "_budget", userId: user };
+    await seedTeamDefaults(db, owner.teamId);
+    const model = new ScriptedModel([
+      modelResponse([functionCall("build_cart", {
+        items: [{ offerId: "off_desk-lamp_megamart", qty: 1 }],
+      }, { callId: "cart" })]),
+      modelResponse([functionCall("request_checkout", {}, { callId: "checkout" })]),
+      modelResponse([assistantMessage("Shipping exceeds your limit.")]),
+    ]);
+    const events = await collect({ ...owner, input: "Buy a lamp under ₹1,500", model });
+    expect(events).toContainEqual(expect.objectContaining({ type: "policy", code: "BUDGET" }));
+    expect(await listPending(owner)).toEqual([]);
+    const [run] = await db.select().from(runs).where(eq(runs.teamId, owner.teamId));
+    expect(run.tokensIn).toBeNull();
   });
 });

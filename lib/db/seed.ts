@@ -187,12 +187,11 @@ export const DEFAULT_POLICY_RULES: [string, unknown][] = [
 ];
 
 export async function seedTeamDefaults(db: Db, teamId: string): Promise<void> {
-  for (const [key, value] of DEFAULT_POLICY_RULES) {
-    await db
-      .insert(policyRules)
-      .values({ id: `pol_${teamId}_${key}`, teamId, key, valueJson: value })
-      .onConflictDoNothing();
-  }
+  await db.insert(policyRules).values(
+    DEFAULT_POLICY_RULES.map(([key, valueJson]) => ({
+      id: `pol_${teamId}_${key}`, teamId, key, valueJson,
+    })),
+  ).onConflictDoNothing();
 }
 
 export async function seedDemoData(db: Db): Promise<{ productCount: number }> {

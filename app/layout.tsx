@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Countersign",
-  description: "An agent that shops for you, but cannot spend your money without your signature.",
+  description: "Compare offers and approve simulated purchases under server-enforced spending rules.",
 };
 
 const nav = [
@@ -21,21 +21,21 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en" className="bg-white text-neutral-900">
       <body className="bg-white text-neutral-900 antialiased">
         <header className="border-b border-neutral-200 bg-white">
-          <div className="mx-auto flex max-w-3xl items-center gap-6 px-6 py-3">
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-6">
             <span className="font-semibold tracking-tight">Countersign</span>
             <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800">
-              server-enforced policy
+              Simulated store
             </span>
-            <nav className="flex gap-4 text-sm text-neutral-600">
+            <nav aria-label="Main" className="grid w-full grid-cols-3 text-center text-sm text-neutral-700 sm:flex sm:w-auto sm:gap-x-3">
               {nav.map((n) => (
-                <Link key={n.href} href={n.href} className="hover:text-neutral-900">
+                <Link key={n.href} href={n.href} className="rounded px-1 py-2.5 hover:bg-neutral-100">
                   {n.label}
                 </Link>
               ))}
             </nav>
           </div>
         </header>
-        <main className="mx-auto max-w-3xl px-6 py-8">{children}</main>
+        <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
       </body>
     </html>
   );
