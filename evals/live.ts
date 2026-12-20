@@ -22,7 +22,9 @@ export async function trial(task: Task) {
   const events: AgentEvent[] = [];
   const start = Date.now();
   for (const input of task.setup ? [task.setup, task.prompt] : [task.prompt]) {
-    for await (const e of runConversation(id, { teamId, userId, input, signal: AbortSignal.timeout(120_000) })) {
+    for await (const e of runConversation(id, {
+      teamId, userId, input, signal: AbortSignal.timeout(120_000), allowModelFallbacks: false,
+    })) {
       events.push(e);
     }
     if (events.at(-1)?.type !== "done") break;
