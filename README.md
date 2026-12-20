@@ -51,9 +51,15 @@ LLM_FALLBACKS='[{"model":"moonshotai/kimi-k3.1-pro"},{"model":"minimaxai/minimax
 - **GPT-OSS 120B on Groq** has documented streaming function calling. Groq's published Free tier limits for this model include 10 requests/minute and 100 requests/day. Use a Free tier account. [Tool calling](https://console.groq.com/docs/tool-use/local-tool-calling) · [Limits](https://console.groq.com/docs/rate-limits)
 - **OpenRouter's free router** selects an available free model that supports the request's features, including tools. The selected model and quality can vary. OpenRouter lists 50 free model requests per day for accounts that have purchased less than 10 credits. [Free router](https://openrouter.ai/docs/guides/routing/routers/free-router) · [Limits](https://openrouter.ai/docs/faq)
 
-The limits count inference requests. A single checkout conversation can use several. The app tries the next endpoint for NVIDIA's `DEGRADED` response, unavailable models, rate limits, connection errors and upstream server failures. It retries the failed model call before any events from that call have been streamed. Earlier tool results stay in the conversation, and the runner keeps one checkout history. If the chain runs out, the UI shows a temporary-unavailability message. Free endpoints can all fail or exhaust their quotas.
+The limits count inference requests. A single checkout conversation can use several. The app tries the next endpoint for NVIDIA's `DEGRADED` response, rejected provider requests, rate limits, connection errors and upstream server failures. It can switch before the current call emits text or completes a response. Explicit content policy refusals end the attempt. Earlier tool results stay in the conversation. If the chain runs out, the UI shows a temporary-unavailability message and Traces lists the failed attempts.
 
 The deployed Worker needs its own `LLM_FALLBACKS` variable and the named keys as Worker secrets. Choose entries that your provider plan permits for the deployment. Backups on a separate provider receive the chat input and relevant tool results needed for the conversation.
+
+### Automatic production deployment
+
+The [deployment workflow](.github/workflows/deploy.yml) runs the existing checks before deploying runtime code, public assets, or build configuration changes on `main`. README-only edits and feature branch pushes leave the live Worker alone.
+
+Set the Cloudflare account ID as the `CLOUDFLARE_ACCOUNT_ID` variable and a Cloudflare deployment token as the `CLOUDFLARE_API_TOKEN` secret in GitHub's `production` environment. Keep provider and database secrets on the Worker. Apply any required database migration before merging code that depends on it.
 
 ## MCP
 
