@@ -109,15 +109,51 @@ describe("chat model failover", () => {
     expect(recordSpans.mock.calls[0][0].filter((s: { name: string }) => s.name === "model_fallback")).toHaveLength(2);
   });
 
-  it("keeps malformed requests on the original route", async () => {
+  it("continues after NVIDIA degrades and the planning backup rejects the tool request", async () => {
     const calls: string[] = [];
+    const privateMessage = "Provider payload containing a synthetic private value";
     fakeProvider((req) => {
       calls.push(req.model);
-      return req.stream ? Response.json({ error: { message: "Invalid request" } }, { status: 400 }) : planningResponse();
+      if (req.model === "primary") return degraded();
+      if (!req.stream) return planningResponse();
+      if (req.model === "last") return streamedReply({ role: "assistant", content: "Backup response." });
+      return Response.json({
+        error: { message: privateMessage, code: "invalid_request_error", param: "tools" },
+      }, { status: 400 });
     });
     const events = await collect();
-    expect(calls).toEqual(["primary", "primary"]);
-    expect(events.at(-1)).toMatchObject({ type: "error", message: "The agent could not finish. Check pending receipts before retrying." });
+    expect(calls).toEqual(["primary", "secondary", "secondary", "last"]);
+    expect(events.at(-1)).toEqual({ type: "done", final: "Backup response." });
+    expect(recordSpans).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({
+      name: "model_fallback", status: "error", outputSummary: "Endpoint 2 failed during streaming. Trying endpoint 3.",
+      error: "Provider request failed (HTTP 400, invalid_request_error, field tools)",
+    })]));
+    expect(JSON.stringify({ events, spans: recordSpans.mock.calls })).not.toContain(privateMessage);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("does not switch providers for an explicit content policy rejection", async () => {
+    const upstream = fakeProvider((req) => req.stream
+      ? Response.json({ error: { code: "content_policy_violation", message: "Rejected" } }, { status: 400 })
+      : planningResponse());
+    const events = await collect();
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(events.at(-1)).toMatchObject({ type: "error" });
+  });
+
+  it("switches after an upstream stream rejects a request before showing text", async () => {
+    const upstream = fakeProvider((req) => {
+      if (!req.stream) return planningResponse();
+      if (req.model !== "primary") return streamedReply({ role: "assistant", content: "Backup response." });
+      return new Response(
+        frame({ choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] }) +
+        'data: {"error":{"code":503,"message":"No available model"}}\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    });
+    const events = await collect();
+    expect(events.at(-1)).toEqual({ type: "done", final: "Backup response." });
+    expect(upstream).toHaveBeenCalledTimes(3);
     expect(dispatch).not.toHaveBeenCalled();
   });
 

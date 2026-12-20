@@ -11,7 +11,7 @@ import { PolicyBlocked } from "../shop/orders";
 import { argsSchemas, dispatch, toolDescriptions, TOOL_NAMES, type ToolName } from "./tools";
 import { deliveredBudget, PLANNER_PROMPT, parsePlannerOutput, SYSTEM_PROMPT, type PlannerOutput } from "./prompt";
 import { LIMITS } from "./limits";
-import { ModelUnavailable, ShoppingModel } from "./model";
+import { ModelUnavailable, ShoppingModel, modelFailureReason } from "./model";
 import type { AgentEvent } from "./events";
 
 type AgentModel = ConstructorParameters<typeof Agent>[0]["model"];
@@ -161,18 +161,28 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     },
   });
 
+  let modelPhase: "planning" | "streaming" = "planning";
+  let modelFailureRecorded = false;
   try {
     yield { type: "run", runId };
     const model = opts.model ? undefined : new ShoppingModel(
       { model: cfg.llmModel, baseUrl: cfg.llmApiBase, apiKey: cfg.llmApiKey },
       opts.allowModelFallbacks === false ? [] : cfg.llmFallbacks,
-      (from, to) => spans.push({
-        runId, type: "llm", name: "model_fallback", outputSummary: `Endpoint ${from} unavailable. Trying endpoint ${to}.`,
-      }),
+      (endpoint, reason, nextEndpoint) => {
+        modelFailureRecorded = nextEndpoint === undefined;
+        const attempt = `Endpoint ${endpoint} failed during ${modelPhase}.`;
+        spans.push({
+          runId, type: "llm", status: "error", error: reason,
+          name: nextEndpoint === undefined ? "model_request_failed" : "model_fallback",
+          outputSummary: nextEndpoint === undefined ? attempt : `${attempt} Trying endpoint ${nextEndpoint}.`,
+        });
+      },
     );
     const planner: SpanInput = { runId, type: "llm", name: "planner" };
     if (model) spans.push(planner);
     const planned = model ? await plan(opts, model, planner) : null;
+    modelPhase = "streaming";
+    modelFailureRecorded = false;
     budgetMinor = deliveredBudget(opts.input, planned);
     if (planned) {
       yield { type: "plan", goal: planned.goal, constraints: planned.constraints, nextAction: planned.nextAction, rationale: planned.rationale };
@@ -259,6 +269,12 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     const aborted = Boolean(opts.signal?.aborted) || /abort/i.test((e as Error).name + (e as Error).message);
     const message = e instanceof ModelUnavailable
       ? e.message : "The agent could not finish. Check pending receipts before retrying.";
+    if (!aborted && !modelFailureRecorded) {
+      spans.push({
+        runId, type: "llm", name: "agent_failure", status: "error",
+        error: modelFailureReason(e), outputSummary: `Agent failed during ${modelPhase}.`,
+      });
+    }
     if (aborted) yield { type: "done", final: "Stopped." };
     else yield { type: "error", message };
     try {
