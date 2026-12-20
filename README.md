@@ -2,7 +2,7 @@
 
 Countersign is a shopping agent with a simulated store. Ask it to compare offers, prepare a cart and request checkout. **Only the browser owner can approve the receipt. No money moves.**
 
-[Hosted demo](https://countersign.mohitchdev.me) · [Demo walkthrough](docs/demo-script.md) · [Engineering notes](docs/qa/exploratory-log.md)
+[Hosted demo](https://countersign.mohitchdev.me)
 
 The hosted version may differ from this branch. Countersign started as a Nebula9 Full Stack GenAI internship assignment.
 
@@ -39,6 +39,22 @@ The install flag preserves this lockfile's Node 20 type definitions despite Vite
 
 **Upgrade.** Apply migration `0004_approval_ownership_and_usage` before running this revision. It adds token ownership and run links and permits missing usage. Older personal tokens lack an owner and must be replaced from Connect. Existing orders are preserved. For rollback, revert the application first and retain the additive columns. Re-mint personal tokens after switching versions.
 
+### Model fallback
+
+Keep your primary NVIDIA model. Add `LLM_FALLBACKS` to the app's `.env` to try up to four backups in order. A model-only entry uses the primary API base and key. An entry with its own HTTPS `baseUrl` must name a different API key variable via `apiKeyEnv`. Remove any entry whose key you have not configured.
+
+```dotenv
+LLM_FALLBACKS='[{"model":"moonshotai/kimi-k3.1-pro"},{"model":"minimaxai/minimax-m3.1-flash"},{"model":"openai/gpt-oss-120b","baseUrl":"https://api.groq.com/openai/v1","apiKeyEnv":"GROQ_API_KEY"},{"model":"openrouter/free","baseUrl":"https://openrouter.ai/api/v1","apiKeyEnv":"OPENROUTER_API_KEY"}]'
+```
+
+- **Kimi K3.1 Pro and MiniMax M3.1 Flash** are agentic models listed as free NVIDIA Build prototypes. Kimi is the first candidate to evaluate for quality. Both depend on NVIDIA's gateway. NVIDIA's API trial terms limit usage without a subscription to internal testing and evaluation. [Kimi on NVIDIA Build](https://build.nvidia.com/moonshotai/kimi-k3_1-pro) · [MiniMax on NVIDIA Build](https://build.nvidia.com/minimaxai/minimax-m3.1-flash) · [NVIDIA trial terms](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)
+- **GPT-OSS 120B on Groq** has documented streaming function calling. Groq's published Free tier limits for this model include 10 requests/minute and 100 requests/day. Use a Free tier account. [Tool calling](https://console.groq.com/docs/tool-use/local-tool-calling) · [Limits](https://console.groq.com/docs/rate-limits)
+- **OpenRouter's free router** selects an available free model that supports the request's features, including tools. The selected model and quality can vary. OpenRouter lists 50 free model requests per day for accounts that have purchased less than 10 credits. [Free router](https://openrouter.ai/docs/guides/routing/routers/free-router) · [Limits](https://openrouter.ai/docs/faq)
+
+The limits count inference requests. A single checkout conversation can use several. The app tries the next endpoint for NVIDIA's `DEGRADED` response, unavailable models, rate limits, connection errors and upstream server failures. It retries the failed model call before any events from that call have been streamed. Earlier tool results stay in the conversation, and the runner keeps one checkout history. If the chain runs out, the UI shows a temporary-unavailability message. Free endpoints can all fail or exhaust their quotas.
+
+The deployed Worker needs its own `LLM_FALLBACKS` variable and the named keys as Worker secrets. Choose entries that your provider plan permits for the deployment. Backups on a separate provider receive the chat input and relevant tool results needed for the conversation.
+
 ## MCP
 
 Connect issues a 24-hour token scoped to the current user and team. Only a hash is stored. The five newest active tokens per team are kept. Use the instructions on Connect without sharing or recording the token. The shared demo credential can explore the catalogue and cart. Checkout requires a personal token.
@@ -56,7 +72,7 @@ The [CI workflow](.github/workflows/ci.yml) uses an isolated PostgreSQL service.
 
 ### Live evaluation
 
-Run `npm run evals:live` only with a configured provider and a freshly migrated evaluation database. The [20 tasks](evals/tasks.ts) cover lookup, purchases, policy refusals and clarifications, including multi-turn and Hindi requests. Each runs three times in a fresh session. The command prints JSON lines with the model, prompt revision, task outcomes, run IDs, usage and timing. It returns a failing status for missed cases and stops after three consecutive incomplete trials.
+Run `npm run evals:live` only with a configured provider and a freshly migrated evaluation database. The [20 tasks](evals/tasks.ts) cover lookup, purchases, policy refusals and clarifications, including multi-turn and Hindi requests. Each runs three times in a fresh session. The command evaluates the configured primary model in isolation and prints JSON lines with the model, prompt revision, task outcomes, run IDs, usage and timing. It returns a failing status for missed cases and stops after three consecutive incomplete trials.
 
 The grader checks tools, receipts and orders. It uses a question mark as a simple clarification signal. Review ambiguous outcomes by run ID. Median and p95 cover the entire task, including setup turns. Tokens per success includes failed attempts and is omitted as a numeric measure when usage is missing. The runner does not infer a currency cost from token counts. Scripted passes and offline provider fixtures are not live-model scores.
 

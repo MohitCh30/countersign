@@ -1,5 +1,4 @@
-import { Agent, Runner, assistant, user, setDefaultOpenAIClient, setOpenAIAPI, setTracingDisabled, tool } from "@openai/agents";
-import OpenAI from "openai";
+import { Agent, Runner, assistant, user, tool } from "@openai/agents";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import type { ChatMessage } from "../chat/history";
@@ -12,32 +11,28 @@ import { PolicyBlocked } from "../shop/orders";
 import { argsSchemas, dispatch, toolDescriptions, TOOL_NAMES, type ToolName } from "./tools";
 import { deliveredBudget, PLANNER_PROMPT, parsePlannerOutput, SYSTEM_PROMPT, type PlannerOutput } from "./prompt";
 import { LIMITS } from "./limits";
+import { ModelUnavailable, ShoppingModel } from "./model";
 import type { AgentEvent } from "./events";
 
 type AgentModel = ConstructorParameters<typeof Agent>[0]["model"];
 
-async function plan(opts: RunAgentOptions, span: SpanInput): Promise<PlannerOutput | null> {
+async function plan(opts: RunAgentOptions, model: ShoppingModel, span: SpanInput): Promise<PlannerOutput | null> {
   const started = Date.now();
   try {
-    const cfg = getConfig();
-    const client = new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase });
-    const res = await client.chat.completions.create({
-      model: cfg.llmModel,
-      messages: [
-        { role: "system", content: PLANNER_PROMPT },
-        ...(opts.history ?? []),
-        { role: "user", content: opts.input.slice(0, 2000) },
-      ],
-      max_tokens: 300,
-    }, { signal: opts.signal });
+    const res = await model.plan([
+      { role: "system", content: PLANNER_PROMPT },
+      ...(opts.history ?? []),
+      { role: "user", content: opts.input.slice(0, 2000) },
+    ], opts.signal);
     span.tokensIn = res.usage?.prompt_tokens;
     span.tokensOut = res.usage?.completion_tokens;
     const result = parsePlannerOutput(res.choices[0]?.message?.content ?? "");
     span.outputSummary = result.nextAction;
     return result;
-  } catch {
+  } catch (error) {
     span.status = "error";
     span.error = "Planner unavailable or returned an invalid plan";
+    if (opts.signal?.aborted || error instanceof ModelUnavailable) throw error;
     return null;
   } finally {
     span.latencyMs = Date.now() - started;
@@ -51,6 +46,7 @@ export type RunAgentOptions = {
   history?: ChatMessage[];
   signal?: AbortSignal;
   model?: AgentModel;
+  allowModelFallbacks?: boolean;
 };
 
 export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEvent> {
@@ -165,24 +161,18 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     },
   });
 
-  const agent = new Agent({
-    name: "Countersign",
-    instructions: SYSTEM_PROMPT,
-    model: opts.model ?? cfg.llmModel,
-    tools: [...TOOL_NAMES.map(makeTool), runCode],
-  });
-
-  setTracingDisabled(true);
-  if (!opts.model) {
-    setOpenAIAPI("chat_completions");
-    setDefaultOpenAIClient(new OpenAI({ apiKey: cfg.llmApiKey, baseURL: cfg.llmApiBase }));
-  }
-
   try {
     yield { type: "run", runId };
+    const model = opts.model ? undefined : new ShoppingModel(
+      { model: cfg.llmModel, baseUrl: cfg.llmApiBase, apiKey: cfg.llmApiKey },
+      opts.allowModelFallbacks === false ? [] : cfg.llmFallbacks,
+      (from, to) => spans.push({
+        runId, type: "llm", name: "model_fallback", outputSummary: `Endpoint ${from} unavailable. Trying endpoint ${to}.`,
+      }),
+    );
     const planner: SpanInput = { runId, type: "llm", name: "planner" };
-    const planned = opts.model ? null : await plan(opts, planner);
-    if (!opts.model) spans.push(planner);
+    if (model) spans.push(planner);
+    const planned = model ? await plan(opts, model, planner) : null;
     budgetMinor = deliveredBudget(opts.input, planned);
     if (planned) {
       yield { type: "plan", goal: planned.goal, constraints: planned.constraints, nextAction: planned.nextAction, rationale: planned.rationale };
@@ -197,6 +187,12 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
       user(current),
     ];
     const loopStart = Date.now();
+    const agent = new Agent({
+      name: "Countersign",
+      instructions: SYSTEM_PROMPT,
+      model: opts.model ?? model,
+      tools: [...TOOL_NAMES.map(makeTool), runCode],
+    });
     const runner = new Runner({ tracingDisabled: true });
     const streamed = await runner.run(agent, agentInput, {
       stream: true,
@@ -261,7 +257,8 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
   } catch (e) {
     while (queue.length > 0) yield queue.shift()!;
     const aborted = Boolean(opts.signal?.aborted) || /abort/i.test((e as Error).name + (e as Error).message);
-    const message = "The agent could not finish. Check pending receipts before retrying.";
+    const message = e instanceof ModelUnavailable
+      ? e.message : "The agent could not finish. Check pending receipts before retrying.";
     if (aborted) yield { type: "done", final: "Stopped." };
     else yield { type: "error", message };
     try {
