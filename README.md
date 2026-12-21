@@ -57,7 +57,7 @@ The deployed Worker needs its own `LLM_FALLBACKS` variable and the named keys as
 
 ### Automatic production deployment
 
-The [deployment workflow](.github/workflows/deploy.yml) runs the existing checks before deploying runtime code, public assets, or build configuration changes on `main`. README-only edits and feature branch pushes leave the live Worker alone.
+The [deployment workflow](.github/workflows/deploy.yml) runs the existing checks before deploying runtime code, public assets, or build configuration changes on `main`. It uploads and activates a Worker version using the existing custom domain. Use `npm run deploy` with zone permissions when you need to change the domain or other triggers. README-only edits and feature branch pushes leave the live Worker alone.
 
 Set the Cloudflare account ID as the `CLOUDFLARE_ACCOUNT_ID` variable and a Cloudflare deployment token as the `CLOUDFLARE_API_TOKEN` secret in GitHub's `production` environment. Keep provider and database secrets on the Worker. Apply any required database migration before merging code that depends on it.
 
